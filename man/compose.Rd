@@ -16,6 +16,13 @@ compose(
   candidates = c("all5", "flex2", "fix1"),
   same_type = TRUE,
   pair_prior = c("frequency", "none"),
+  scoring = c("fixed", "per_matrix"),
+  gene_features = TRUE,
+  ranking = c("gene", "score"),
+  gene_tau = "select",
+  gene_tau_grid = .GENE_TAU_GRID,
+  n_validation = 6000L,
+  shared_cov = 0.25,
   output = c("top1", "topk", "conformal"),
   k = 3L,
   alpha = 0.1,
@@ -26,7 +33,8 @@ compose(
   eb_R = 2000L,
   eb_nfold = 5L,
   store_features = TRUE,
-  score_fn = score_phispace
+  score_fn = score_phispace,
+  raw_score_fn = phispace_raw_scorer
 )
 }
 \arguments{
@@ -63,6 +71,30 @@ often two randomly drawn high-confidence singlets would form it,
 \eqn{\pi(\{a,b\}) = 2 p_a p_b} and \eqn{\pi(\{a,a\}) = p_a^2}; \code{"none"}
 ranks by likelihood alone. Affects composition only.}
 
+\item{scoring}{\code{"fixed"} (default) makes each droplet's scores depend only on
+its own counts; \code{"per_matrix"} uses \code{score_fn}, which normalises within each
+scored matrix (the behaviour before version 0.0.0.9003). See "Scoring".}
+
+\item{gene_features}{Add the gene-level detection features \code{gene_lr} and
+\code{gene_lr_pu} (default \code{TRUE}). See "Gene-level evidence".}
+
+\item{ranking}{\code{"gene"} (default) ranks composition candidates with the gene
+term; \code{"score"} uses the score likelihood and the candidate rule alone. See
+"Composition ranking".}
+
+\item{gene_tau}{Weight of the gene log-likelihood in the ranking: \code{"select"}
+(default) chooses it on simulated validation droplets, or give a number
+\verb{>= 0}. \code{"select"} needs \code{scoring = "fixed"}.}
+
+\item{gene_tau_grid}{Candidate weights for \code{gene_tau = "select"}.}
+
+\item{n_validation}{Number of simulated validation droplets used to select
+\code{gene_tau}.}
+
+\item{shared_cov}{Weight in \verb{[0, 1)} that blends every composition model's
+covariance toward the mean heterotypic pair covariance (default \code{0.25}).
+Composition only; \code{0} turns it off.}
+
 \item{output}{One top pair, the top \code{k} pairs, or a conformal set.}
 
 \item{k}{Number of pairs returned when \code{output = "topk"}.}
@@ -89,13 +121,17 @@ declining to shrink; see the caution below on what it can resolve.}
 \item{store_features}{Keep the per-droplet detection features in the result
 (default \code{TRUE}). The features are computed either way when the built-in
 detector is used; storing them costs roughly
-\code{(7 * levels + 3) * ncol(query) * 8} bytes, about 1.4 MB for 10,000
-droplets at two annotation levels and 140 MB at one million. Set \code{FALSE}
+\code{(7 * levels + 5) * ncol(query) * 8} bytes, about 1.5 MB for 10,000
+droplets at two annotation levels and 150 MB at one million. Set \code{FALSE}
 for very large queries. With a supplied \code{detector} the features are not
 otherwise needed, so \code{TRUE} adds one pair-likelihood pass.}
 
 \item{score_fn}{Advanced scoring function with the same interface as
-\code{score_phispace()}.}
+\code{score_phispace()}; used only with \code{scoring = "per_matrix"}.}
+
+\item{raw_score_fn}{Advanced: a factory \verb{function(reference, phenotypes, genes)} returning \verb{function(counts, size_constant)}, which gives raw
+(un-normalised) scores, droplets by types, that depend on each droplet's own
+counts only. Used only with \code{scoring = "fixed"}.}
 }
 \value{
 An \code{obligato_composition} object containing composition calls,
@@ -105,10 +141,71 @@ composition models, parameters, and provenance.
 \description{
 Scores a count matrix against one or more labelled references, learns
 logit-normal models for synthetic heterotypic and (by default) same-type
-doublets, and assigns candidate cell-type pairs. The built-in detector combines PhiSpace score features with
-library-size features. Composition is calculated for every query cell; use
-\code{flag} to select calls made by the chosen detector.
+doublets, and assigns candidate cell-type pairs. The built-in detector
+combines PhiSpace score features with library-size features and gene-level
+likelihood features. Composition ranks pairs by their score likelihood plus,
+by default, a gene-level likelihood. Composition is calculated for every
+query cell; use \code{flag} to select calls made by the chosen detector.
 }
+\section{Scoring}{
+
+
+With \code{scoring = "fixed"} every droplet is scored the same way, whatever else
+is in the matrix: counts are log-normalised with size factor
+\eqn{s = \mathrm{total}/C}, where \eqn{C} is the mean total of the
+high-confidence singlets; PhiSpace's projection is centred on the reference;
+and each score column is shifted by the singlets' median and divided by their
+maximum absolute deviation. The query, the singlets, the simulated doublets
+and the validation droplets therefore sit on one scale. Under
+\code{"per_matrix"} they are normalised separately, and on data where the
+simulated doublets greatly outnumber the singlets (as when there are many
+types) the query and the training doublets sit on different scales.
+\code{info$score_clip_share} records the share of query scores outside
+\eqn{(-1, 1)}, which the logit transform clips.
+}
+
+\section{Gene-level evidence}{
+
+
+A small second cell barely moves the normalised scores but adds counts of its
+own marker genes. The gene model takes, per type, the 50 genes most enriched
+in that type's high-confidence singlets plus one "rest" category. A singlet
+of type \eqn{t} is multinomial with probabilities
+\eqn{0.98\,p_t + 0.02\,\bar p}; a pair \eqn{\{a, b\}} with
+\eqn{0.98\,(w p_a + (1-w) p_b) + 0.02\,\bar p}, the mixing weight \eqn{w}
+maximised over a grid from 0.02 to 0.98. For detection, \code{gene_lr} is the best
+pair log-likelihood minus the best singlet log-likelihood and \code{gene_lr_pu} the
+same per count. They are cross-fitted: the singlets are split into two folds
+by type, and no droplet is scored with a profile built from itself or its
+constituents. The markers are in \code{detection_model$gene_markers}.
+}
+
+\section{Composition ranking}{
+
+
+With \code{ranking = "gene"} the candidate rule of \code{candidates}, \code{same_type} and
+\code{pair_prior} first gives a control call. A same-type control call is kept.
+Otherwise the call is the heterotypic pair, over all fitted pairs, that
+maximises score log-likelihood + \eqn{\tau} gene log-likelihood + log prior.
+\code{gene_tau = "select"} chooses \eqn{\tau} from \code{gene_tau_grid} by exact-pair
+accuracy on \code{n_validation} simulated droplets, each the sum of two distinct
+high-confidence singlets drawn at random (ties go to the smaller value; the
+grid contains 0, so the gene term can be declined). The chosen value and the
+validation curve are in \code{info$gene_tau}. With \code{output = "topk"}, rank 1 is
+this call and later ranks are heterotypic pairs in the same order; the table
+adds \code{gene_ll} (missing for a same-type call). Conformal output ignores the
+ranking options.
+
+Measured on four benchmark datasets (lung nuclei, two tonsil batches, PBMC),
+fixed scoring with this ranking and \code{shared_cov = 0.25} raised pooled
+exact-pair accuracy on experimentally captured two-cell doublets from
+47.2 / 62.5 / 60.3 / 64.1\% to 56.7 / 65.1 / 62.9 / 69.0\%, with same-type
+accuracy within 4.1 points of the previous default.
+
+\strong{Restoring the previous defaults:} \verb{scoring = "per_matrix", gene_features = FALSE, ranking = "score", shared_cov = 0} reproduces version 0.0.0.9002
+exactly.
+}
+
 \section{Per-droplet detection features}{
 
 

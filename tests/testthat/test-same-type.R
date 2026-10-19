@@ -25,7 +25,8 @@ setup_query <- function() {
 }
 args_for <- function(s, ...) list(query = s$query, reference = s$reference,
   phenotypes = "celltype", hc_singlets = s$hc, hc_labels = s$hc_labels,
-  n_per_pair = 30, score_fn = fake_scorer, ...)
+  n_per_pair = 30, score_fn = fake_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0, ...)
 
 test_that("same-type doublets sum two distinct cells of one type, reproducibly", {
   cnt <- matrix(seq_len(5 * 7), 5, 7)

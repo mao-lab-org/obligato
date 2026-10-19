@@ -77,7 +77,8 @@ test_that("compose runs multi-level detection and composition uses the primary l
   res <- compose(query = s$query, reference = list(s$ref1, s$ref2),
                  phenotypes = c("celltype", "celltype2"),
                  hc_singlets = s$hc, hc_labels = s$hc_labels, n_per_pair = 30,
-                 detector = "builtin", score_fn = .ml_fake_scorer)
+                 detector = "builtin", score_fn = .ml_fake_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0)
   expect_s3_class(res, "obligato_composition")
   expect_length(res$detection_score, 200)
   # composition is driven by the PRIMARY level only (types A..F), not the 2nd level
@@ -89,11 +90,13 @@ test_that("adding a 2nd annotation level changes the detector (features concaten
   s <- .ml_setup()
   one <- compose(query = s$query, reference = s$ref1, phenotypes = "celltype",
                  hc_singlets = s$hc, hc_labels = s$hc_labels, n_per_pair = 30,
-                 detector = "builtin", score_fn = .ml_fake_scorer)
+                 detector = "builtin", score_fn = .ml_fake_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0)
   two <- compose(query = s$query, reference = list(s$ref1, s$ref2),
                  phenotypes = c("celltype", "celltype2"),
                  hc_singlets = s$hc, hc_labels = s$hc_labels, n_per_pair = 30,
-                 detector = "builtin", score_fn = .ml_fake_scorer)
+                 detector = "builtin", score_fn = .ml_fake_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0)
   # same composition (primary level unchanged), different detection scores
   expect_equal(one$composition$c1, two$composition$c1)
   expect_false(isTRUE(all.equal(one$detection_score, two$detection_score)))
@@ -105,7 +108,8 @@ test_that("multi-level conformal composition stays in the primary score space", 
                  phenotypes = c("celltype", "celltype2"),
                  hc_singlets = s$hc, hc_labels = s$hc_labels, n_per_pair = 30,
                  detector = "none", output = "conformal", alpha = 0.10,
-                 score_fn = .ml_fake_scorer)
+                 score_fn = .ml_fake_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0)
 
   expect_s3_class(res, "obligato_composition")
   expect_length(res$conformal$sizes, ncol(s$query))

@@ -20,7 +20,8 @@
 .uf_args <- function(s, ...) {
   list(query = s$query, reference = s$reference, phenotypes = "celltype",
        hc_singlets = s$hc, hc_labels = s$labels, n_per_pair = 30,
-       score_fn = .uf_scorer, ...)
+       score_fn = .uf_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0, ...)
 }
 
 test_that("full-length hc_labels are subset to high-confidence singlets", {
@@ -39,7 +40,8 @@ test_that("full-length hc_labels are subset to high-confidence singlets", {
   }
 
   res <- compose(query, reference, "celltype", hc, hc_labels = labels,
-                 detector = "none", n_per_pair = 30, score_fn = scorer)
+                 detector = "none", n_per_pair = 30, score_fn = scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0)
   expect_identical(res$info$n_hc_singlets, 120L)
   expect_false(anyNA(res$composition$c1))
 })
@@ -61,10 +63,12 @@ test_that("compose obeys seed without changing the caller RNG state", {
   set.seed(987)
   before <- .Random.seed
   r1 <- compose(query, reference, "celltype", hc, labels,
-                detector = "none", n_per_pair = 30, seed = 4, score_fn = scorer)
+                detector = "none", n_per_pair = 30, seed = 4, score_fn = scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0)
   expect_identical(.Random.seed, before)
   r2 <- compose(query, reference, "celltype", hc, labels,
-                detector = "none", n_per_pair = 30, seed = 4, score_fn = scorer)
+                detector = "none", n_per_pair = 30, seed = 4, score_fn = scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0)
   expect_identical(r1$composition, r2$composition)
 })
 

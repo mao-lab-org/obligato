@@ -10,6 +10,11 @@ print.obligato_composition <- function(x, ...) {
       if (isTRUE(x$info$same_type)) " + same-type" else "",
       if (identical(x$info$pair_prior, "frequency")) ", frequency prior" else "",
       ")\n", sep = "")
+  if (!is.null(x$info$scoring)) {
+    tau <- x$info$gene_tau$tau
+    cat("  scoring:     ", x$info$scoring, "; ranking: ", x$info$ranking,
+        if (!is.null(tau)) sprintf(" (gene weight %g)", tau) else "", "\n", sep = "")
+  }
   cat("  detector:    ", x$info$detector, "\n", sep = "")
   if (!is.null(x$flag)) {
     cat("  flagged:     ", sum(x$flag), " (",

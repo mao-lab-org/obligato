@@ -35,7 +35,8 @@ make_candidates <- function(top) {
 compose_pairs <- function(S, pair_models, flagged = NULL,
                           candidates = c("all5", "flex2", "fix1"),
                           output = c("top1", "topk", "conformal"),
-                          k = 3L, same_models = NULL, log_prior = NULL) {
+                          k = 3L, same_models = NULL, log_prior = NULL,
+                          LL = NULL) {
   candidates <- match.arg(candidates)
   output <- match.arg(output)
   if (output == "conformal") {
@@ -101,8 +102,14 @@ compose_pairs <- function(S, pair_models, flagged = NULL,
          "the reference the scores were computed against.", call. = FALSE)
   }
 
-  LL <- matrix(-Inf, n, length(pm_names), dimnames = list(NULL, pm_names))
-  for (pl in pm_names) LL[, pl] <- mvn_ll_rows(Y, all_models[[pl]])
+  # `LL` (internal): a precomputed droplets x models log-likelihood matrix, so a
+  # caller that already holds it does not pay for a second pass.
+  if (is.null(LL)) {
+    LL <- matrix(-Inf, n, length(pm_names), dimnames = list(NULL, pm_names))
+    for (pl in pm_names) LL[, pl] <- mvn_ll_rows(Y, all_models[[pl]])
+  } else if (nrow(LL) != n || !all(pm_names %in% colnames(LL))) {
+    stop("Internal error: `LL` does not match the droplets and models.", call. = FALSE)
+  }
 
   rank_cell <- function(i) {
     cand <- make_candidates(top[i, ])[[candidates]]
@@ -156,9 +163,11 @@ compose_pairs <- function(S, pair_models, flagged = NULL,
 #'
 #' Scores a count matrix against one or more labelled references, learns
 #' logit-normal models for synthetic heterotypic and (by default) same-type
-#' doublets, and assigns candidate cell-type pairs. The built-in detector combines PhiSpace score features with
-#' library-size features. Composition is calculated for every query cell; use
-#' `flag` to select calls made by the chosen detector.
+#' doublets, and assigns candidate cell-type pairs. The built-in detector
+#' combines PhiSpace score features with library-size features and gene-level
+#' likelihood features. Composition ranks pairs by their score likelihood plus,
+#' by default, a gene-level likelihood. Composition is calculated for every
+#' query cell; use `flag` to select calls made by the chosen detector.
 #'
 #' @param query A genes-by-cells matrix-like object containing raw non-negative counts.
 #' @param reference A labelled `SingleCellExperiment`; for multiple annotation
@@ -182,6 +191,23 @@ compose_pairs <- function(S, pair_models, flagged = NULL,
 #'   often two randomly drawn high-confidence singlets would form it,
 #'   \eqn{\pi(\{a,b\}) = 2 p_a p_b} and \eqn{\pi(\{a,a\}) = p_a^2}; `"none"`
 #'   ranks by likelihood alone. Affects composition only.
+#' @param scoring `"fixed"` (default) makes each droplet's scores depend only on
+#'   its own counts; `"per_matrix"` uses `score_fn`, which normalises within each
+#'   scored matrix (the behaviour before version 0.0.0.9003). See "Scoring".
+#' @param gene_features Add the gene-level detection features `gene_lr` and
+#'   `gene_lr_pu` (default `TRUE`). See "Gene-level evidence".
+#' @param ranking `"gene"` (default) ranks composition candidates with the gene
+#'   term; `"score"` uses the score likelihood and the candidate rule alone. See
+#'   "Composition ranking".
+#' @param gene_tau Weight of the gene log-likelihood in the ranking: `"select"`
+#'   (default) chooses it on simulated validation droplets, or give a number
+#'   `>= 0`. `"select"` needs `scoring = "fixed"`.
+#' @param gene_tau_grid Candidate weights for `gene_tau = "select"`.
+#' @param n_validation Number of simulated validation droplets used to select
+#'   `gene_tau`.
+#' @param shared_cov Weight in `[0, 1)` that blends every composition model's
+#'   covariance toward the mean heterotypic pair covariance (default `0.25`).
+#'   Composition only; `0` turns it off.
 #' @param output One top pair, the top `k` pairs, or a conformal set.
 #' @param k Number of pairs returned when `output = "topk"`.
 #' @param alpha Miscoverage level for conformal sets.
@@ -199,15 +225,73 @@ compose_pairs <- function(S, pair_models, flagged = NULL,
 #' @param store_features Keep the per-droplet detection features in the result
 #'   (default `TRUE`). The features are computed either way when the built-in
 #'   detector is used; storing them costs roughly
-#'   `(7 * levels + 3) * ncol(query) * 8` bytes, about 1.4 MB for 10,000
-#'   droplets at two annotation levels and 140 MB at one million. Set `FALSE`
+#'   `(7 * levels + 5) * ncol(query) * 8` bytes, about 1.5 MB for 10,000
+#'   droplets at two annotation levels and 150 MB at one million. Set `FALSE`
 #'   for very large queries. With a supplied `detector` the features are not
 #'   otherwise needed, so `TRUE` adds one pair-likelihood pass.
 #' @param score_fn Advanced scoring function with the same interface as
-#'   `score_phispace()`.
+#'   `score_phispace()`; used only with `scoring = "per_matrix"`.
+#' @param raw_score_fn Advanced: a factory `function(reference, phenotypes,
+#'   genes)` returning `function(counts, size_constant)`, which gives raw
+#'   (un-normalised) scores, droplets by types, that depend on each droplet's own
+#'   counts only. Used only with `scoring = "fixed"`.
 #' @return An `obligato_composition` object containing composition calls,
 #'   detection scores and flags, the per-droplet detection features, fitted
 #'   composition models, parameters, and provenance.
+#'
+#' @section Scoring:
+#'
+#' With `scoring = "fixed"` every droplet is scored the same way, whatever else
+#' is in the matrix: counts are log-normalised with size factor
+#' \eqn{s = \mathrm{total}/C}, where \eqn{C} is the mean total of the
+#' high-confidence singlets; PhiSpace's projection is centred on the reference;
+#' and each score column is shifted by the singlets' median and divided by their
+#' maximum absolute deviation. The query, the singlets, the simulated doublets
+#' and the validation droplets therefore sit on one scale. Under
+#' `"per_matrix"` they are normalised separately, and on data where the
+#' simulated doublets greatly outnumber the singlets (as when there are many
+#' types) the query and the training doublets sit on different scales.
+#' `info$score_clip_share` records the share of query scores outside
+#' \eqn{(-1, 1)}, which the logit transform clips.
+#'
+#' @section Gene-level evidence:
+#'
+#' A small second cell barely moves the normalised scores but adds counts of its
+#' own marker genes. The gene model takes, per type, the 50 genes most enriched
+#' in that type's high-confidence singlets plus one "rest" category. A singlet
+#' of type \eqn{t} is multinomial with probabilities
+#' \eqn{0.98\,p_t + 0.02\,\bar p}; a pair \eqn{\{a, b\}} with
+#' \eqn{0.98\,(w p_a + (1-w) p_b) + 0.02\,\bar p}, the mixing weight \eqn{w}
+#' maximised over a grid from 0.02 to 0.98. For detection, `gene_lr` is the best
+#' pair log-likelihood minus the best singlet log-likelihood and `gene_lr_pu` the
+#' same per count. They are cross-fitted: the singlets are split into two folds
+#' by type, and no droplet is scored with a profile built from itself or its
+#' constituents. The markers are in `detection_model$gene_markers`.
+#'
+#' @section Composition ranking:
+#'
+#' With `ranking = "gene"` the candidate rule of `candidates`, `same_type` and
+#' `pair_prior` first gives a control call. A same-type control call is kept.
+#' Otherwise the call is the heterotypic pair, over all fitted pairs, that
+#' maximises score log-likelihood + \eqn{\tau} gene log-likelihood + log prior.
+#' `gene_tau = "select"` chooses \eqn{\tau} from `gene_tau_grid` by exact-pair
+#' accuracy on `n_validation` simulated droplets, each the sum of two distinct
+#' high-confidence singlets drawn at random (ties go to the smaller value; the
+#' grid contains 0, so the gene term can be declined). The chosen value and the
+#' validation curve are in `info$gene_tau`. With `output = "topk"`, rank 1 is
+#' this call and later ranks are heterotypic pairs in the same order; the table
+#' adds `gene_ll` (missing for a same-type call). Conformal output ignores the
+#' ranking options.
+#'
+#' Measured on four benchmark datasets (lung nuclei, two tonsil batches, PBMC),
+#' fixed scoring with this ranking and `shared_cov = 0.25` raised pooled
+#' exact-pair accuracy on experimentally captured two-cell doublets from
+#' 47.2 / 62.5 / 60.3 / 64.1% to 56.7 / 65.1 / 62.9 / 69.0%, with same-type
+#' accuracy within 4.1 points of the previous default.
+#'
+#' **Restoring the previous defaults:** `scoring = "per_matrix", gene_features =
+#' FALSE, ranking = "score", shared_cov = 0` reproduces version 0.0.0.9002
+#' exactly.
 #'
 #' @section Per-droplet detection features:
 #'
@@ -313,18 +397,54 @@ compose <- function(query, reference, phenotypes, hc_singlets,
                     detector_threshold = NULL, n_per_pair = 200L,
                     candidates = c("all5", "flex2", "fix1"),
                     same_type = TRUE, pair_prior = c("frequency", "none"),
+                    scoring = c("fixed", "per_matrix"), gene_features = TRUE,
+                    ranking = c("gene", "score"), gene_tau = "select",
+                    gene_tau_grid = .GENE_TAU_GRID, n_validation = 6000L,
+                    shared_cov = 0.25,
                     output = c("top1", "topk", "conformal"),
                     k = 3L, alpha = 0.10, seed = 1L,
                     eb = TRUE, eb_lambda = 0.75,
                     eb_grid = seq(0, 1, by = 0.1), eb_R = 2000L,
                     eb_nfold = 5L, store_features = TRUE,
-                    score_fn = score_phispace) {
+                    score_fn = score_phispace,
+                    raw_score_fn = phispace_raw_scorer) {
   .validate_counts(query)
   candidates <- match.arg(candidates)
   pair_prior <- match.arg(pair_prior)
+  scoring <- match.arg(scoring)
+  ranking <- match.arg(ranking)
   output <- match.arg(output)
   if (!is.logical(same_type) || length(same_type) != 1L || is.na(same_type)) {
     stop("`same_type` must be TRUE or FALSE.", call. = FALSE)
+  }
+  if (!is.logical(gene_features) || length(gene_features) != 1L || is.na(gene_features)) {
+    stop("`gene_features` must be TRUE or FALSE.", call. = FALSE)
+  }
+  if (scoring == "fixed" && !missing(score_fn)) {
+    stop("`score_fn` is used only with scoring = \"per_matrix\"; for fixed scoring ",
+         "supply `raw_score_fn`.", call. = FALSE)
+  }
+  if (scoring == "per_matrix" && !missing(raw_score_fn)) {
+    stop("`raw_score_fn` is used only with scoring = \"fixed\".", call. = FALSE)
+  }
+  if (!(identical(gene_tau, "select") ||
+        (is.numeric(gene_tau) && length(gene_tau) == 1L && !is.na(gene_tau) &&
+         is.finite(gene_tau) && gene_tau >= 0))) {
+    stop("`gene_tau` must be \"select\" or a single number >= 0.", call. = FALSE)
+  }
+  if (!is.numeric(gene_tau_grid) || !length(gene_tau_grid) || anyNA(gene_tau_grid) ||
+      any(!is.finite(gene_tau_grid)) || any(gene_tau_grid < 0)) {
+    stop("`gene_tau_grid` must be non-negative finite numbers.", call. = FALSE)
+  }
+  if (ranking == "gene" && identical(gene_tau, "select") && scoring != "fixed") {
+    stop("gene_tau = \"select\" scores simulated validation droplets on their own, which ",
+         "is valid only for scoring = \"fixed\"; give a numeric `gene_tau` instead.",
+         call. = FALSE)
+  }
+  n_validation <- .validate_scalar_integer(n_validation, "n_validation", 1L)
+  if (length(shared_cov) != 1L || !is.numeric(shared_cov) || is.na(shared_cov) ||
+      shared_cov < 0 || shared_cov >= 1) {
+    stop("`shared_cov` must be a single number in [0, 1).", call. = FALSE)
   }
   n_per_pair <- .validate_scalar_integer(n_per_pair, "n_per_pair", 30L)
   seed <- .validate_scalar_integer(seed, "seed", 0L)
@@ -369,28 +489,52 @@ compose <- function(query, reference, phenotypes, hc_singlets,
   ref1 <- refs[[1L]]
   pheno1 <- phenotypes[[1L]]
 
-  S_all <- .with_seed(seed,
-    score_fn(cnt, ref1, pheno1, " all-cells"))
-  S_all <- .validate_scores(S_all, ncol(cnt), "Primary query scores")
+  ref_types <- sort(unique(labels_by_level[[1L]]))
+  drop_invalid <- function() {
+    valid <- !is.na(hc_labels) & hc_labels %in% ref_types
+    if (any(!valid)) {
+      warning(sprintf("Dropping %d high-confidence singlet(s) with missing or unknown labels.",
+                      sum(!valid)), call. = FALSE)
+    }
+    hc_idx <<- hc_idx[valid]
+    hc_labels <<- hc_labels[valid]
+  }
+  # Supplied labels are checked before scoring, so that under fixed scoring the
+  # size constant and the score normalisation come from the final singlet pool.
+  if (!is.null(hc_labels)) {
+    if (length(hc_labels) == ncol(cnt)) {
+      hc_labels <- hc_labels[hc_idx]
+    } else if (length(hc_labels) != length(hc_idx)) {
+      stop("`hc_labels` must have one value per query cell or selected singlet.",
+           call. = FALSE)
+    }
+    hc_labels <- as.character(hc_labels)
+    drop_invalid()
+    if (!length(hc_idx)) {
+      stop("At least two valid high-confidence singlet types are required.", call. = FALSE)
+    }
+  }
+
+  # Fixed scoring: one size constant and one score normalisation, both from the
+  # high-confidence singlets, applied to every matrix; a droplet's score depends
+  # only on its own counts. `fixed1$score()` scores any further count matrix on
+  # the same scale.
+  size_constant <- fixed1 <- NULL
+  if (scoring == "fixed") {
+    size_constant <- mean(Matrix::colSums(cnt[, hc_idx, drop = FALSE]))
+    fixed1 <- .fixed_level(raw_score_fn, ref1, pheno1, cnt, hc_idx, size_constant, "")
+    S_all <- fixed1$S_all
+  } else {
+    S_all <- .with_seed(seed,
+      score_fn(cnt, ref1, pheno1, " all-cells"))
+    S_all <- .validate_scores(S_all, ncol(cnt), "Primary query scores")
+  }
 
   if (is.null(hc_labels)) {
     hc_labels <- colnames(S_all)[max.col(
       S_all[hc_idx, , drop = FALSE], ties.method = "first")]
-  } else if (length(hc_labels) == ncol(cnt)) {
-    hc_labels <- hc_labels[hc_idx]
-  } else if (length(hc_labels) != length(hc_idx)) {
-    stop("`hc_labels` must have one value per query cell or selected singlet.",
-         call. = FALSE)
+    drop_invalid()
   }
-  hc_labels <- as.character(hc_labels)
-  ref_types <- sort(unique(labels_by_level[[1L]]))
-  valid <- !is.na(hc_labels) & hc_labels %in% ref_types
-  if (any(!valid)) {
-    warning(sprintf("Dropping %d high-confidence singlet(s) with missing or unknown labels.",
-                    sum(!valid)), call. = FALSE)
-  }
-  hc_idx <- hc_idx[valid]
-  hc_labels <- hc_labels[valid]
   types <- sort(unique(hc_labels))
   if (length(types) < 2L) {
     stop("At least two valid high-confidence singlet types are required.", call. = FALSE)
@@ -399,34 +543,45 @@ compose <- function(query, reference, phenotypes, hc_singlets,
   sim <- simulate_training_doublets(cnt, hc_idx, hc_labels, types,
                                     n_per_pair, seed)
   n_sing <- length(hc_idx)
-  joint_counts <- cbind(cnt[, hc_idx, drop = FALSE], sim$counts)
-  S_join <- .with_seed(seed + 1L,
-    score_fn(joint_counts, ref1, pheno1, " train-joint"))
-  S_join <- .validate_scores(S_join, ncol(joint_counts), "Primary training scores",
-                             expected = colnames(S_all))
-  S_sing <- S_join[seq_len(n_sing), , drop = FALSE]
-  S_dbl <- S_join[n_sing + seq_len(ncol(sim$counts)), , drop = FALSE]
+  if (scoring == "fixed") {
+    S_sing <- S_all[hc_idx, , drop = FALSE]
+    S_dbl <- fixed1$score(sim$counts, "Primary training scores")
+  } else {
+    joint_counts <- cbind(cnt[, hc_idx, drop = FALSE], sim$counts)
+    S_join <- .with_seed(seed + 1L,
+      score_fn(joint_counts, ref1, pheno1, " train-joint"))
+    S_join <- .validate_scores(S_join, ncol(joint_counts), "Primary training scores",
+                               expected = colnames(S_all))
+    S_sing <- S_join[seq_len(n_sing), , drop = FALSE]
+    S_dbl <- S_join[n_sing + seq_len(ncol(sim$counts)), , drop = FALSE]
+  }
 
   mods <- fit_doublet_models(S_sing, hc_labels, S_dbl, sim$pair_label, types)
 
   # Same-type composition models. Simulated from two distinct singlets of one
   # type and scored in their OWN pool with the singlets, so the heterotypic pool
   # above -- and with it every detection feature and score -- is untouched.
+  # (Under fixed scoring there is no pool effect to separate.)
   same_models <- NULL
   if (isTRUE(same_type)) {
     sim_same <- simulate_same_type_doublets(cnt, hc_idx, hc_labels, types,
                                             n_per_pair, seed + 2L)
     if (ncol(sim_same$counts)) {
-      same_counts <- cbind(cnt[, hc_idx, drop = FALSE], sim_same$counts)
-      S_same_join <- .with_seed(seed + 3L,
-        score_fn(same_counts, ref1, pheno1, " train-same"))
-      S_same_join <- .validate_scores(S_same_join, ncol(same_counts),
-                                      "Same-type training scores",
-                                      expected = colnames(S_all))
-      same_models <- fit_doublet_models(
-        S_same_join[seq_len(n_sing), , drop = FALSE], hc_labels,
-        S_same_join[n_sing + seq_len(ncol(sim_same$counts)), , drop = FALSE],
-        sim_same$pair_label, types)$pair_models
+      if (scoring == "fixed") {
+        S_same_sing <- S_sing
+        S_same_dbl <- fixed1$score(sim_same$counts, "Same-type training scores")
+      } else {
+        same_counts <- cbind(cnt[, hc_idx, drop = FALSE], sim_same$counts)
+        S_same_join <- .with_seed(seed + 3L,
+          score_fn(same_counts, ref1, pheno1, " train-same"))
+        S_same_join <- .validate_scores(S_same_join, ncol(same_counts),
+                                        "Same-type training scores",
+                                        expected = colnames(S_all))
+        S_same_sing <- S_same_join[seq_len(n_sing), , drop = FALSE]
+        S_same_dbl <- S_same_join[n_sing + seq_len(ncol(sim_same$counts)), , drop = FALSE]
+      }
+      same_models <- fit_doublet_models(S_same_sing, hc_labels, S_same_dbl,
+                                        sim_same$pair_label, types)$pair_models
       if (!length(same_models)) same_models <- NULL
     }
   }
@@ -486,6 +641,12 @@ compose <- function(query, reference, phenotypes, hc_singlets,
     # re-scoring, which is the expensive part.
     level_scores <- function(i) {
       if (i == 1L) return(list(Sa = S_all, Ss = S_sing, Sd = S_dbl))
+      if (scoring == "fixed") {
+        fl <- .fixed_level(raw_score_fn, refs[[i]], phenotypes[[i]], cnt, hc_idx,
+                           size_constant, sprintf(" for level %d", i))
+        return(list(Sa = fl$S_all, Ss = fl$S_all[hc_idx, , drop = FALSE],
+                    Sd = fl$score(sim$counts, sprintf("Training scores for level %d", i))))
+      }
       Sa <- .with_seed(seed + 100L + i,
         score_fn(cnt, refs[[i]], phenotypes[[i]], sprintf(" all-cells L%d", i)))
       Sa <- .validate_scores(Sa, ncol(cnt), sprintf("Query scores for level %d", i))
@@ -559,6 +720,15 @@ compose <- function(query, reference, phenotypes, hc_singlets,
     F_all <- cbind(F_all, libsize_features(
       cnt, top1_type(S_all), type_median))
 
+    gene_genes <- NULL
+    if (isTRUE(gene_features)) {
+      gd <- .gene_detection(cnt, hc_idx, hc_labels, types, sim, seed)
+      F_sing <- cbind(F_sing, gd$sing)
+      F_dbl <- cbind(F_dbl, gd$dbl)
+      F_all <- cbind(F_all, gd$query)
+      gene_genes <- gd$genes
+    }
+
     bst <- train_detector(F_sing, F_dbl, seed = seed)
     det_score <- as.numeric(predict(bst, as.matrix(F_all)))
     threshold <- ecdf_threshold(
@@ -567,7 +737,8 @@ compose <- function(query, reference, phenotypes, hc_singlets,
     detection_model <- list(
       classifier = bst, threshold = threshold, feature_names = names(F_all),
       type_median = type_median, phenotypes = phenotypes,
-      level_models = lapply(parts, `[[`, "models"))
+      level_models = lapply(parts, `[[`, "models"),
+      gene_markers = .gene_names(cnt, gene_genes))
   } else if (is.logical(detector)) {
     if (length(detector) != ncol(cnt) || anyNA(detector)) {
       stop("A logical `detector` must contain one non-missing call per cell.",
@@ -605,20 +776,34 @@ compose <- function(query, reference, phenotypes, hc_singlets,
       compute_features(S_all, mods$sing_models, mods$pair_models, ""),
       libsize_features(cnt, top1_type(S_all),
                        libsize_type_medians(cnt[, hc_idx, drop = FALSE], S_sing)))
+    if (isTRUE(gene_features)) {
+      F_all <- cbind(F_all, .gene_detection(cnt, hc_idx, hc_labels, types, NULL, seed)$query)
+    }
   }
+
+  # Composition models: the fitted pair and same-type models, with their
+  # covariances blended toward the mean heterotypic pair covariance when
+  # `shared_cov` > 0. Detection never sees this blend.
+  comp_models <- shared_cov_models(mods$pair_models, same_models, shared_cov)
+  gene_info <- NULL
 
   conformal <- NULL
   if (output == "conformal") {
     sim_cal <- simulate_training_doublets(
       cnt, hc_idx, hc_labels, types, n_per_pair, seed + 1L)
-    cal_counts <- cbind(cnt, sim_cal$counts)
-    S_cal_join <- .with_seed(seed + 1000L,
-      score_fn(cal_counts, ref1, pheno1, " conformal-cal"))
-    S_cal_join <- .validate_scores(
-      S_cal_join, ncol(cal_counts), "Conformal scores",
-      expected = colnames(S_all))
-    S_cal_query <- S_cal_join[seq_len(ncol(cnt)), , drop = FALSE]
-    S_cal <- S_cal_join[ncol(cnt) + seq_len(ncol(sim_cal$counts)), , drop = FALSE]
+    if (scoring == "fixed") {
+      S_cal_query <- S_all
+      S_cal <- fixed1$score(sim_cal$counts, "Conformal scores")
+    } else {
+      cal_counts <- cbind(cnt, sim_cal$counts)
+      S_cal_join <- .with_seed(seed + 1000L,
+        score_fn(cal_counts, ref1, pheno1, " conformal-cal"))
+      S_cal_join <- .validate_scores(
+        S_cal_join, ncol(cal_counts), "Conformal scores",
+        expected = colnames(S_all))
+      S_cal_query <- S_cal_join[seq_len(ncol(cnt)), , drop = FALSE]
+      S_cal <- S_cal_join[ncol(cnt) + seq_len(ncol(sim_cal$counts)), , drop = FALSE]
+    }
     log_h_cal <- all_pair_ll(S_cal, mods$pair_models)
     log_h_query <- all_pair_ll(S_cal_query, mods$pair_models)
     cf <- conformal_pairs(log_h_cal, sim_cal$pair_label, log_h_query, alpha)
@@ -639,10 +824,40 @@ compose <- function(query, reference, phenotypes, hc_singlets,
       data.frame(cell = integer(), c1 = character(), c2 = character(),
                  pair = character(), ll = numeric(), stringsAsFactors = FALSE)
     conformal <- list(q_hat = cf$q_hat, alpha = alpha, sizes = cf$sizes)
-  } else {
-    comp <- compose_pairs(S_all, mods$pair_models, candidates = candidates,
-                          output = output, k = k, same_models = same_models,
+  } else if (ranking == "score") {
+    comp <- compose_pairs(S_all, comp_models$pair, candidates = candidates,
+                          output = output, k = k, same_models = comp_models$same,
                           log_prior = log_prior)
+  } else {
+    # Gene evidence: whole-pool marker profiles. tau is either given or chosen on
+    # simulated validation droplets (sums of two distinct high-confidence
+    # singlets, so their pairs are known), scored on the query's fixed scale.
+    gm <- gene_composition_model(cnt[, hc_idx, drop = FALSE], hc_labels, types)
+    cx <- gene_rank_context(S_all, comp_models$pair, comp_models$same, log_prior,
+                            gene_pair_ll(cnt, gm$genes, gm$logmats), candidates)
+    tau_info <- list(requested = gene_tau, tau = gene_tau, curve = NULL)
+    if (identical(gene_tau, "select")) {
+      val <- .with_seed(seed + 4L, {
+        vi <- sample.int(n_sing, n_validation, replace = TRUE)
+        vj <- vapply(vi, function(i) {
+          j <- sample.int(n_sing - 1L, 1L); j + (j >= i)
+        }, integer(1))
+        list(i = vi, j = vj)
+      })
+      vc <- cnt[, hc_idx[val$i], drop = FALSE] + cnt[, hc_idx[val$j], drop = FALSE]
+      cx_val <- gene_rank_context(
+        fixed1$score(vc, "Validation scores"), comp_models$pair, comp_models$same,
+        log_prior, gene_pair_ll(vc, gm$genes, gm$logmats), candidates)
+      sel <- select_gene_tau(cx_val, pair_label(hc_labels[val$i], hc_labels[val$j]),
+                             gene_tau_grid)
+      tau_info <- list(requested = "select", tau = sel$tau, curve = sel$curve,
+                       n_validation = n_validation)
+      rm(cx_val, vc)
+    }
+    comp <- gene_rank_output(cx, tau_info$tau, output, k)
+    gene_info <- list(markers = .gene_names(cnt, gm$genes), profiles = gm$profiles,
+                      tau = tau_info)
+    rm(cx)
   }
 
   # One row per query droplet, in query column order. `flag` and
@@ -663,7 +878,14 @@ compose <- function(query, reference, phenotypes, hc_singlets,
     n_cells = ncol(cnt), n_hc_singlets = n_sing, types = types,
     phenotypes = phenotypes, detector = detector_name,
     detection_feature_source = if (identical(detector, "builtin"))
-      "PhiSpace scores plus library size" else NULL,
+      paste0("PhiSpace scores plus library size",
+             if (isTRUE(gene_features)) " plus gene likelihood" else "") else NULL,
+    scoring = scoring, size_constant = size_constant,
+    score_clip_share = mean(abs(S_all) >= 1 - 1e-3),
+    gene_features = gene_features,
+    ranking = if (output == "conformal") "conformal" else ranking,
+    gene_tau = if (!is.null(gene_info)) gene_info$tau else NULL,
+    shared_cov = shared_cov,
     candidates = candidates, same_type = same_type,
     n_same_models = length(same_models), pair_prior = pair_prior,
     type_freq = type_freq, output = output, n_per_pair = n_per_pair,
@@ -673,8 +895,31 @@ compose <- function(query, reference, phenotypes, hc_singlets,
   structure(
     list(composition = comp, detection_score = det_score, flag = flag,
          detection_features = F_all,
-         conformal = conformal, models = c(mods, list(same_models = same_models)),
+         conformal = conformal,
+         models = c(mods, list(same_models = same_models,
+                               composition = comp_models,
+                               gene = gene_info[c("markers", "profiles")])),
          detection_model = detection_model, info = info,
          provenance = .package_provenance()),
     class = "obligato_composition")
+}
+
+# Grid for gene_tau = "select": the prototype's extended grid plus 0, so a run
+# can decline the gene term.
+.GENE_TAU_GRID <- c(0, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2)
+
+# Cross-fitted gene detection features for the pool, the simulated doublets (or
+# NULL) and every query droplet. Fold seed: seed + 5.
+.gene_detection <- function(cnt, hc_idx, hc_labels, types, sim, seed) {
+  if (!is.null(sim)) {
+    sim$idx_A <- match(sim$idx_A, hc_idx)
+    sim$idx_B <- match(sim$idx_B, hc_idx)
+  }
+  gene_detect_features(cnt[, hc_idx, drop = FALSE], hc_labels, types, sim,
+                       cnt, match(seq_len(ncol(cnt)), hc_idx), seed + 5L)
+}
+
+.gene_names <- function(cnt, genes) {
+  if (is.null(genes)) return(NULL)
+  if (is.null(rownames(cnt))) genes else rownames(cnt)[genes]
 }

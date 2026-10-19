@@ -95,7 +95,8 @@ test_that("compose(output = 'conformal') returns sets, sizes, and q_hat", {
   res <- compose(query = s$query, reference = s$reference, phenotypes = "celltype",
                  hc_singlets = s$hc, hc_labels = s$hc_labels, n_per_pair = 30,
                  detector = "none", output = "conformal", alpha = 0.10,
-                 score_fn = fake_scorer)
+                 score_fn = fake_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0)
   expect_s3_class(res, "obligato_composition")
   expect_false(is.null(res$conformal))
   expect_equal(res$info$output, "conformal")
@@ -114,7 +115,8 @@ test_that("compose conformal is deterministic given seed", {
   args <- list(query = s$query, reference = s$reference, phenotypes = "celltype",
                hc_singlets = s$hc, hc_labels = s$hc_labels, n_per_pair = 30,
                detector = "none", output = "conformal", alpha = 0.10,
-               score_fn = fake_scorer, seed = 7L)
+               score_fn = fake_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0, seed = 7L)
   r1 <- do.call(compose, args); r2 <- do.call(compose, args)
   expect_identical(r1$conformal$q_hat, r2$conformal$q_hat)
   expect_identical(r1$conformal$sizes, r2$conformal$sizes)

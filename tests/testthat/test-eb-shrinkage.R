@@ -248,7 +248,8 @@ test_that("compose_pairs errors when model names and score columns disagree", {
 test_that("eb does not change composition, only detection", {
   s <- .ebd_setup()
   run <- function(...) compose(s$query, s$reference, "celltype", s$hc, s$labels,
-                               n_per_pair = 30, score_fn = .ebd_scorer, ...)
+                               n_per_pair = 30, score_fn = .ebd_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0, ...)
   off <- run(eb = FALSE)
   on  <- run(eb = TRUE, eb_lambda = 0.75)
 
@@ -265,7 +266,8 @@ test_that("the weight reaches the detection models and not the composition ones"
   # sensitivity rather than the wiring.
   s <- .ebd_setup()
   run <- function(l) compose(s$query, s$reference, "celltype", s$hc, s$labels,
-                             n_per_pair = 30, score_fn = .ebd_scorer,
+                             n_per_pair = 30, score_fn = .ebd_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0,
                              eb = TRUE, eb_lambda = l)
   a <- run(0); b <- run(0.9)
 
@@ -284,15 +286,18 @@ test_that("eb_lambda is validated, and eb = FALSE alone does not warn", {
   s <- .ebd_setup()
   expect_error(
     compose(s$query, s$reference, "celltype", s$hc, s$labels, n_per_pair = 30,
-            score_fn = .ebd_scorer, eb_lambda = 1.5),
+            score_fn = .ebd_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0, eb_lambda = 1.5),
     "must be")
   expect_error(
     compose(s$query, s$reference, "celltype", s$hc, s$labels, n_per_pair = 30,
-            score_fn = .ebd_scorer, eb_grid = c(0.25, 0.5)),
+            score_fn = .ebd_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0, eb_grid = c(0.25, 0.5)),
     "must contain 0")
   expect_silent(
     compose(s$query, s$reference, "celltype", s$hc, s$labels, n_per_pair = 30,
-            score_fn = .ebd_scorer, eb = FALSE, detector = "none"))
+            score_fn = .ebd_scorer, scoring = "per_matrix",
+       gene_features = FALSE, ranking = "score", shared_cov = 0, eb = FALSE, detector = "none"))
 })
 
 test_that("the documented default and the internal constant do not drift apart", {
