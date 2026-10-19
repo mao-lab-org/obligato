@@ -11,7 +11,7 @@ The name is the anglicised variant of the musical *obbligato*: a part that canno
 be omitted. Detection says that a droplet is likely to be a doublet; composition
 provides the information needed to decide what to do with it.
 
-> Early development (`0.0.0.9002`). The API may change before the first tagged release.
+> Early development (`0.0.0.9003`). The API may change before the first tagged release.
 
 ## Installation
 
@@ -57,9 +57,40 @@ res$flag              # calls at the fitted ECDF crossover threshold
 called_composition <- res$composition[res$flag[res$composition$cell], ]
 ```
 
-The built-in detector combines PhiSpace score features with total counts,
-detected genes, and a cell-type-relative library-size feature. The composition
-model itself remains based on PhiSpace scores.
+The built-in detector combines PhiSpace score features, three library-size
+features (total counts, detected genes, and total counts relative to the cell's
+type) and two gene-level likelihood features. Composition ranks candidate pairs by
+their PhiSpace score likelihood plus a weighted gene-level likelihood.
+
+### Scoring and gene-level evidence (defaults since 0.0.0.9003)
+
+- **Fixed scoring** (`scoring = "fixed"`). Every droplet is scored the same way,
+  whatever else is in the matrix: counts are log-normalised with one size constant
+  (the mean total of the high-confidence singlets), and each score column is
+  centred and scaled with constants taken from those singlets. The query, the
+  singlets and the simulated doublets therefore sit on one scale.
+- **Gene-level detection features** (`gene_features = TRUE`). A multinomial model
+  over each type's 50 most enriched genes compares the best two-type explanation of
+  a droplet's counts with the best one-type explanation. A small second cell barely
+  moves the normalised scores but adds counts of its own marker genes. The
+  features are cross-fitted, so no droplet is scored with a profile built from
+  itself.
+- **Gene-weighted ranking** (`ranking = "gene"`). A same-type call from the
+  candidate rule below is kept. Otherwise the call is the heterotypic pair, over
+  all pairs, that maximises score log-likelihood + τ × gene log-likelihood + log
+  prior. τ is chosen per run on simulated droplets with known pairs
+  (`gene_tau = "select"`; the grid includes 0, so the gene term can be declined)
+  and is recorded in `res$info$gene_tau`.
+- **Shared covariance** (`shared_cov = 0.25`). Each composition model's
+  covariance is blended toward the mean pair covariance. Detection is unaffected.
+
+The settings of version 0.0.0.9002 are reproduced exactly by
+
+```r
+res <- compose(query, reference, "celltype", hc_flag,
+               scoring = "per_matrix", gene_features = FALSE,
+               ranking = "score", shared_cov = 0)
+```
 
 ### Bring your own detector
 
@@ -100,8 +131,8 @@ res <- compose(
 
 ### Same-type compositions and the pair prior
 
-A doublet can hold two cells of the same type. By default each droplet's
-candidates include one same-type pair — its top-scoring type paired with itself —
+A doublet can hold two cells of the same type. By default the candidate rule
+gives each droplet one same-type candidate — its top-scoring type paired with itself —
 and candidates are ranked with a prior from the cell-type frequencies among the
 high-confidence singlets, $\pi(\{a,b\}) = 2 p_a p_b$ and $\pi(\{a,a\}) = p_a^2$:
 
@@ -146,8 +177,9 @@ doublets of that pair alone, so with many reference types the estimates get
 noisy. By default `compose()` blends each one toward a target predicted from the
 two constituents' singlet models — which are estimated from many more cells,
 since every type appears in many pairs — with a fixed weight of 0.75. The shrunk
-models feed the **detection features only**; composition uses the unshrunk
-models, so composition calls are identical with and without shrinkage.
+models feed the **detection features only**, so composition calls are identical
+with and without this shrinkage. (Composition has its own, separate blend:
+`shared_cov`, above.)
 
 ```r
 res <- compose(query, reference, "celltype", hc_flag)            # on, weight 0.75
@@ -178,7 +210,8 @@ res_rf <- compose_reffree(query, target_rate = 0.10)
 ```
 
 This mode currently uses PhiSpace score features for detection. It does not yet
-use the library-size feature block validated for the reference-based detector.
+use the library-size feature block, fixed scoring or the gene-level evidence
+validated for the reference-based mode.
 
 ## Evaluation
 

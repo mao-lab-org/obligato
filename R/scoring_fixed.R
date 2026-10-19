@@ -21,7 +21,7 @@ phispace_raw_scorer <- function(reference, phenotypes, genes) {
     stop("The query and the reference share fewer than two genes; check that both ",
          "use the same gene identifiers.", call. = FALSE)
   }
-  YY <- PhiSpace:::codeY(reference, phenotypes)
+  YY <- PhiSpace::codeY(reference, phenotypes)
   r <- reference[feat, ]
   atlas <- PhiSpace:::SuperPC(reference = r, YY = YY, ncomp = ncol(YY),
                               selectedFeat = rownames(r), assayName = "logcounts",
