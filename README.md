@@ -17,7 +17,7 @@ provides the information needed to decide what to do with it.
 
 ```r
 # install.packages("BiocManager")
-BiocManager::install(c("remotes", "mao-lab-org/mao-lab-method-obligato"))
+BiocManager::install(c("remotes", "mao-lab-org/obligato"))
 ```
 
 This installs Obligato together with its CRAN, Bioconductor, and GitHub
