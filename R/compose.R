@@ -181,14 +181,15 @@ compose_pairs <- function(S, pair_models, flagged = NULL,
 #'   numeric score vector. Numeric scores require `detector_threshold`.
 #' @param detector_threshold Threshold for a numeric external detector score.
 #' @param threshold_sims Simulated doublets the built-in detector's ecdf-crossover
-#'   threshold is calibrated on. `"training"` (default): the detector's own
-#'   heterotypic training doublets. `"natural"`: `n_threshold_sims` further
+#'   threshold is calibrated on. `"natural"` (default): `n_threshold_sims`
 #'   doublets, each the sum of two distinct high-confidence singlets drawn at
 #'   random, so same-type and within-lineage pairs occur in their natural share;
-#'   the detector never trains on them. `"natural"` lowers the threshold (more
-#'   droplets flagged, fewer doublets missed) and requires `scoring = "fixed"`.
-#'   The training-calibrated threshold is kept in
-#'   `detection_model$threshold_training` for comparison.
+#'   the detector never trains on them. `"training"`: the detector's own
+#'   heterotypic training doublets (the rule up to version 0.0.0.9003), which
+#'   gives a higher threshold: fewer droplets flagged, more doublets missed.
+#'   `"natural"` needs `scoring = "fixed"`; with `scoring = "per_matrix"` the
+#'   default falls back to `"training"`. Both thresholds and both flag rates are
+#'   reported (see Detection threshold).
 #' @param n_threshold_sims Number of natural-mix doublets for
 #'   `threshold_sims = "natural"`.
 #' @param n_per_pair Number of synthetic doublets generated per heterotypic pair.
@@ -302,7 +303,24 @@ compose_pairs <- function(S, pair_models, flagged = NULL,
 #'
 #' **Restoring the previous defaults:** `scoring = "per_matrix", gene_features =
 #' FALSE, ranking = "score", shared_cov = 0` reproduces version 0.0.0.9002
-#' exactly.
+#' exactly; `threshold_sims = "training"` alone reproduces version 0.0.0.9003.
+#'
+#' @section Detection threshold:
+#'
+#' The built-in detector flags a droplet when its score exceeds the ecdf
+#' crossover: the threshold at which the miss rate on simulated doublets equals
+#' the flag rate on the query. From version 0.0.0.9004 the simulated doublets are
+#' a natural mix that includes same-type pairs (`threshold_sims = "natural"`).
+#' Calibrating on the detector's own heterotypic training doublets, as before,
+#' set the threshold against the doublets it finds easiest. On three benchmark
+#' datasets (two tonsil batches, PBMC) the natural-mix threshold about halved the
+#' missed doublets (472 / 678 / 363 to 240 / 300 / 185) while the false-positive
+#' rate on singlets rose from 0.3-1.2% to 2.2-4.8%; on a standard PBMC run most of
+#' the extra flags were within-lineage pairs. Both calls are returned:
+#' `info$threshold` and `flag` use the chosen rule; `info$threshold_training`
+#' and `info$flag_rate_training` give the training-doublet threshold and the share
+#' of droplets it flags, and `detection_score > info$threshold_training`
+#' reproduces its calls. Printing the result shows both flag rates.
 #'
 #' @section Per-droplet detection features:
 #'
@@ -406,7 +424,7 @@ compose_pairs <- function(S, pair_models, flagged = NULL,
 compose <- function(query, reference, phenotypes, hc_singlets,
                     hc_labels = NULL, detector = "builtin",
                     detector_threshold = NULL,
-                    threshold_sims = c("training", "natural"),
+                    threshold_sims = c("natural", "training"),
                     n_threshold_sims = 20000L, n_per_pair = 200L,
                     candidates = c("all5", "flex2", "fix1"),
                     same_type = TRUE, pair_prior = c("frequency", "none"),
@@ -427,6 +445,7 @@ compose <- function(query, reference, phenotypes, hc_singlets,
   scoring <- match.arg(scoring)
   ranking <- match.arg(ranking)
   output <- match.arg(output)
+  if (missing(threshold_sims) && scoring == "per_matrix") threshold_sims <- "training"
   threshold_sims <- match.arg(threshold_sims)
   if (threshold_sims == "natural") {
     if (scoring != "fixed") {
@@ -924,6 +943,8 @@ compose <- function(query, reference, phenotypes, hc_singlets,
     type_freq = type_freq, output = output, n_per_pair = n_per_pair,
     seed = seed, threshold = threshold,
     threshold_sims = if (identical(detector, "builtin")) threshold_sims else NULL,
+    threshold_training = if (identical(detector, "builtin")) threshold_training else NULL,
+    flag_rate_training = if (identical(detector, "builtin")) mean(det_score > threshold_training) else NULL,
     n_threshold_sims = if (identical(detector, "builtin") && threshold_sims == "natural") n_threshold_sims else NULL,
     alpha = if (output == "conformal") alpha else NULL)
 

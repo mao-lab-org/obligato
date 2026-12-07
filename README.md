@@ -11,7 +11,7 @@ The name is the anglicised variant of the musical *obbligato*: a part that canno
 be omitted. Detection says that a droplet is likely to be a doublet; composition
 provides the information needed to decide what to do with it.
 
-> Early development (`0.0.0.9003`). The API may change before the first tagged release.
+> Early development (`0.0.0.9004`). The API may change before the first tagged release.
 
 ## Installation
 
@@ -52,6 +52,7 @@ res <- compose(
 res$composition       # one candidate pair per query cell
 res$detection_score   # built-in detector score
 res$flag              # calls at the fitted ECDF crossover threshold
+res                   # prints both flag rates (see Detection threshold)
 
 # Analyse compositions among called doublets.
 called_composition <- res$composition[res$flag[res$composition$cell], ]
@@ -83,6 +84,25 @@ their PhiSpace score likelihood plus a weighted gene-level likelihood.
   and is recorded in `res$info$gene_tau`.
 - **Shared covariance** (`shared_cov = 0.25`). Each composition model's
   covariance is blended toward the mean pair covariance. Detection is unaffected.
+
+### Detection threshold (default since 0.0.0.9004)
+
+A droplet is flagged when its detector score exceeds the ECDF crossover: the
+threshold at which the miss rate on simulated doublets equals the flag rate on the
+query. The simulated doublets are a natural mix of two random high-confidence
+singlets, so same-type and within-lineage pairs appear in their natural share
+(`threshold_sims = "natural"`). Up to 0.0.0.9003 the threshold was calibrated on the
+detector's own heterotypic training doublets, which it finds easiest; that
+threshold flags fewer droplets and misses more doublets. Both are reported:
+
+```r
+res$info$threshold            # natural-mix threshold; res$flag uses it
+res$info$threshold_training   # training-doublet threshold
+res$info$flag_rate_training   # share of droplets it flags
+res$detection_score > res$info$threshold_training   # its calls
+```
+
+`threshold_sims = "training"` restores the 0.0.0.9003 calls.
 
 The settings of version 0.0.0.9002 are reproduced exactly by
 

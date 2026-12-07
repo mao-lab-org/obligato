@@ -133,3 +133,11 @@ test_that("a supplied detector still yields features, at the primary level only"
   # no per-level suffixes on this path
   expect_false(any(grepl("_l[0-9]$", names(f))))
 })
+
+test_that("per-matrix scoring falls back to the training-doublet threshold", {
+  skip_if_not_installed("xgboost")
+  s <- setup_query()
+  res <- do.call(compose, common_args(s, detector = "builtin"))
+  expect_identical(res$info$threshold_sims, "training")
+  expect_equal(res$info$threshold_training, res$info$threshold)
+})

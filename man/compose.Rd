@@ -12,7 +12,7 @@ compose(
   hc_labels = NULL,
   detector = "builtin",
   detector_threshold = NULL,
-  threshold_sims = c("training", "natural"),
+  threshold_sims = c("natural", "training"),
   n_threshold_sims = 20000L,
   n_per_pair = 200L,
   candidates = c("all5", "flex2", "fix1"),
@@ -59,14 +59,15 @@ numeric score vector. Numeric scores require \code{detector_threshold}.}
 \item{detector_threshold}{Threshold for a numeric external detector score.}
 
 \item{threshold_sims}{Simulated doublets the built-in detector's ecdf-crossover
-threshold is calibrated on. \code{"training"} (default): the detector's own
-heterotypic training doublets. \code{"natural"}: \code{n_threshold_sims} further
+threshold is calibrated on. \code{"natural"} (default): \code{n_threshold_sims}
 doublets, each the sum of two distinct high-confidence singlets drawn at
 random, so same-type and within-lineage pairs occur in their natural share;
-the detector never trains on them. \code{"natural"} lowers the threshold (more
-droplets flagged, fewer doublets missed) and requires \code{scoring = "fixed"}.
-The training-calibrated threshold is kept in
-\code{detection_model$threshold_training} for comparison.}
+the detector never trains on them. \code{"training"}: the detector's own
+heterotypic training doublets (the rule up to version 0.0.0.9003), which
+gives a higher threshold: fewer droplets flagged, more doublets missed.
+\code{"natural"} needs \code{scoring = "fixed"}; with \code{scoring = "per_matrix"} the
+default falls back to \code{"training"}. Both thresholds and both flag rates are
+reported (see Detection threshold).}
 
 \item{n_threshold_sims}{Number of natural-mix doublets for
 \code{threshold_sims = "natural"}.}
@@ -218,7 +219,26 @@ exact-pair accuracy on experimentally captured two-cell doublets from
 accuracy within 4.1 points of the previous default.
 
 \strong{Restoring the previous defaults:} \verb{scoring = "per_matrix", gene_features = FALSE, ranking = "score", shared_cov = 0} reproduces version 0.0.0.9002
-exactly.
+exactly; \code{threshold_sims = "training"} alone reproduces version 0.0.0.9003.
+}
+
+\section{Detection threshold}{
+
+
+The built-in detector flags a droplet when its score exceeds the ecdf
+crossover: the threshold at which the miss rate on simulated doublets equals
+the flag rate on the query. From version 0.0.0.9004 the simulated doublets are
+a natural mix that includes same-type pairs (\code{threshold_sims = "natural"}).
+Calibrating on the detector's own heterotypic training doublets, as before,
+set the threshold against the doublets it finds easiest. On three benchmark
+datasets (two tonsil batches, PBMC) the natural-mix threshold about halved the
+missed doublets (472 / 678 / 363 to 240 / 300 / 185) while the false-positive
+rate on singlets rose from 0.3-1.2\% to 2.2-4.8\%; on a standard PBMC run most of
+the extra flags were within-lineage pairs. Both calls are returned:
+\code{info$threshold} and \code{flag} use the chosen rule; \code{info$threshold_training}
+and \code{info$flag_rate_training} give the training-doublet threshold and the share
+of droplets it flags, and \code{detection_score > info$threshold_training}
+reproduces its calls. Printing the result shows both flag rates.
 }
 
 \section{Per-droplet detection features}{

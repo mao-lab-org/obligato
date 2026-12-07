@@ -18,7 +18,13 @@ print.obligato_composition <- function(x, ...) {
   cat("  detector:    ", x$info$detector, "\n", sep = "")
   if (!is.null(x$flag)) {
     cat("  flagged:     ", sum(x$flag), " (",
-        sprintf("%.1f%%", 100 * mean(x$flag)), ")\n", sep = "")
+        sprintf("%.1f%%", 100 * mean(x$flag)), ")",
+        if (identical(x$info$threshold_sims, "natural")) " at the natural-mix threshold" else "",
+        "\n", sep = "")
+    if (identical(x$info$threshold_sims, "natural") && !is.null(x$info$flag_rate_training)) {
+      cat("               ", sprintf("%.1f%%", 100 * x$info$flag_rate_training),
+          " at the training-doublet threshold (fewer flags, more doublets missed)\n", sep = "")
+    }
   }
   invisible(x)
 }
