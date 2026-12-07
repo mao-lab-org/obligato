@@ -14,8 +14,8 @@ when a labelled reference is unavailable.
 \seealso{
 Useful links:
 \itemize{
-  \item \url{https://github.com/mao-lab-org/mao-lab-method-obligato}
-  \item Report bugs at \url{https://github.com/mao-lab-org/mao-lab-method-obligato/issues}
+  \item \url{https://github.com/mao-lab-org/obligato}
+  \item Report bugs at \url{https://github.com/mao-lab-org/obligato/issues}
 }
 
 }
