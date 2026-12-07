@@ -182,3 +182,31 @@ test_that("scoring arguments that would be silently ignored are refused", {
   expect_error(do.call(compose, c(a, list(shared_cov = 1))), "shared_cov")
   expect_error(do.call(compose, c(a, list(gene_tau = -1))), "gene_tau")
 })
+
+test_that("threshold_sims = 'natural' changes only the threshold, and records both", {
+  skip_if_not_installed("xgboost")
+  s <- .m2g_setup()
+  a <- do.call(compose, .m2g_args(s))
+  b <- do.call(compose, .m2g_args(s, threshold_sims = "natural", n_threshold_sims = 400))
+  # same detector, same scores; the training threshold is reproduced
+  expect_equal(b$detection_score, a$detection_score)
+  expect_equal(b$detection_model$threshold_training, a$info$threshold)
+  expect_identical(a$detection_model$threshold_sims, "training")
+  expect_identical(b$detection_model$threshold_sims, "natural")
+  expect_equal(b$info$threshold, b$detection_model$threshold)
+  expect_identical(b$flag, b$detection_score > b$info$threshold)
+  expect_identical(b$info$n_threshold_sims, 400L)
+  expect_null(a$info$n_threshold_sims)
+  # deterministic
+  b2 <- do.call(compose, .m2g_args(s, threshold_sims = "natural", n_threshold_sims = 400))
+  expect_identical(b2$info$threshold, b$info$threshold)
+})
+
+test_that("threshold_sims = 'natural' needs fixed scoring and a valid count", {
+  s <- .m2g_setup()
+  a <- .m2g_args(s); a$raw_score_fn <- NULL
+  expect_error(do.call(compose, c(a, list(scoring = "per_matrix", threshold_sims = "natural"))),
+               "requires scoring")
+  expect_error(do.call(compose, .m2g_args(s, threshold_sims = "natural", n_threshold_sims = 10)),
+               "n_threshold_sims")
+})

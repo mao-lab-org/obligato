@@ -12,6 +12,8 @@ compose(
   hc_labels = NULL,
   detector = "builtin",
   detector_threshold = NULL,
+  threshold_sims = c("training", "natural"),
+  n_threshold_sims = 20000L,
   n_per_pair = 200L,
   candidates = c("all5", "flex2", "fix1"),
   same_type = TRUE,
@@ -55,6 +57,19 @@ one value per query cell or one value per \code{TRUE} in \code{hc_singlets}.}
 numeric score vector. Numeric scores require \code{detector_threshold}.}
 
 \item{detector_threshold}{Threshold for a numeric external detector score.}
+
+\item{threshold_sims}{Simulated doublets the built-in detector's ecdf-crossover
+threshold is calibrated on. \code{"training"} (default): the detector's own
+heterotypic training doublets. \code{"natural"}: \code{n_threshold_sims} further
+doublets, each the sum of two distinct high-confidence singlets drawn at
+random, so same-type and within-lineage pairs occur in their natural share;
+the detector never trains on them. \code{"natural"} lowers the threshold (more
+droplets flagged, fewer doublets missed) and requires \code{scoring = "fixed"}.
+The training-calibrated threshold is kept in
+\code{detection_model$threshold_training} for comparison.}
+
+\item{n_threshold_sims}{Number of natural-mix doublets for
+\code{threshold_sims = "natural"}.}
 
 \item{n_per_pair}{Number of synthetic doublets generated per heterotypic pair.}
 

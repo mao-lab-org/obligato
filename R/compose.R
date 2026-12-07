@@ -180,6 +180,17 @@ compose_pairs <- function(S, pair_models, flagged = NULL,
 #' @param detector `"builtin"`, `"none"`, a logical call vector, or a
 #'   numeric score vector. Numeric scores require `detector_threshold`.
 #' @param detector_threshold Threshold for a numeric external detector score.
+#' @param threshold_sims Simulated doublets the built-in detector's ecdf-crossover
+#'   threshold is calibrated on. `"training"` (default): the detector's own
+#'   heterotypic training doublets. `"natural"`: `n_threshold_sims` further
+#'   doublets, each the sum of two distinct high-confidence singlets drawn at
+#'   random, so same-type and within-lineage pairs occur in their natural share;
+#'   the detector never trains on them. `"natural"` lowers the threshold (more
+#'   droplets flagged, fewer doublets missed) and requires `scoring = "fixed"`.
+#'   The training-calibrated threshold is kept in
+#'   `detection_model$threshold_training` for comparison.
+#' @param n_threshold_sims Number of natural-mix doublets for
+#'   `threshold_sims = "natural"`.
 #' @param n_per_pair Number of synthetic doublets generated per heterotypic pair.
 #' @param candidates Candidate-pair strategy.
 #' @param same_type Also consider a same-type composition (default `TRUE`): the
@@ -394,7 +405,9 @@ compose_pairs <- function(S, pair_models, flagged = NULL,
 #' @export
 compose <- function(query, reference, phenotypes, hc_singlets,
                     hc_labels = NULL, detector = "builtin",
-                    detector_threshold = NULL, n_per_pair = 200L,
+                    detector_threshold = NULL,
+                    threshold_sims = c("training", "natural"),
+                    n_threshold_sims = 20000L, n_per_pair = 200L,
                     candidates = c("all5", "flex2", "fix1"),
                     same_type = TRUE, pair_prior = c("frequency", "none"),
                     scoring = c("fixed", "per_matrix"), gene_features = TRUE,
@@ -414,6 +427,13 @@ compose <- function(query, reference, phenotypes, hc_singlets,
   scoring <- match.arg(scoring)
   ranking <- match.arg(ranking)
   output <- match.arg(output)
+  threshold_sims <- match.arg(threshold_sims)
+  if (threshold_sims == "natural") {
+    if (scoring != "fixed") {
+      stop("threshold_sims = \"natural\" requires scoring = \"fixed\".", call. = FALSE)
+    }
+    n_threshold_sims <- .validate_scalar_integer(n_threshold_sims, "n_threshold_sims", 100L)
+  }
   if (!is.logical(same_type) || length(same_type) != 1L || is.na(same_type)) {
     stop("`same_type` must be TRUE or FALSE.", call. = FALSE)
   }
@@ -640,12 +660,14 @@ compose <- function(query, reference, phenotypes, hc_singlets,
     # so that the cross-validation below can refit models per fold without
     # re-scoring, which is the expensive part.
     level_scores <- function(i) {
-      if (i == 1L) return(list(Sa = S_all, Ss = S_sing, Sd = S_dbl))
+      if (i == 1L) return(list(Sa = S_all, Ss = S_sing, Sd = S_dbl,
+                               score = if (!is.null(fixed1)) fixed1$score))
       if (scoring == "fixed") {
         fl <- .fixed_level(raw_score_fn, refs[[i]], phenotypes[[i]], cnt, hc_idx,
                            size_constant, sprintf(" for level %d", i))
         return(list(Sa = fl$S_all, Ss = fl$S_all[hc_idx, , drop = FALSE],
-                    Sd = fl$score(sim$counts, sprintf("Training scores for level %d", i))))
+                    Sd = fl$score(sim$counts, sprintf("Training scores for level %d", i)),
+                    score = fl$score))
       }
       Sa <- .with_seed(seed + 100L + i,
         score_fn(cnt, refs[[i]], phenotypes[[i]], sprintf(" all-cells L%d", i)))
@@ -733,9 +755,20 @@ compose <- function(query, reference, phenotypes, hc_singlets,
     det_score <- as.numeric(predict(bst, as.matrix(F_all)))
     threshold <- ecdf_threshold(
       det_score, as.numeric(predict(bst, as.matrix(F_dbl))))
+    threshold_training <- threshold
+    if (threshold_sims == "natural") {
+      F_nat <- .natural_threshold_features(cnt, hc_idx, hc_labels, types, lvl, parts,
+                                           suffix, type_median, gene_features,
+                                           n_threshold_sims, seed)
+      if (!identical(names(F_nat), names(F_dbl))) {
+        stop("Internal error: natural-mix features differ from the training features.", call. = FALSE)
+      }
+      threshold <- ecdf_threshold(det_score, as.numeric(predict(bst, as.matrix(F_nat))))
+    }
     flag <- det_score > threshold
     detection_model <- list(
-      classifier = bst, threshold = threshold, feature_names = names(F_all),
+      classifier = bst, threshold = threshold, threshold_sims = threshold_sims,
+      threshold_training = threshold_training, feature_names = names(F_all),
       type_median = type_median, phenotypes = phenotypes,
       level_models = lapply(parts, `[[`, "models"),
       gene_markers = .gene_names(cnt, gene_genes))
@@ -890,6 +923,8 @@ compose <- function(query, reference, phenotypes, hc_singlets,
     n_same_models = length(same_models), pair_prior = pair_prior,
     type_freq = type_freq, output = output, n_per_pair = n_per_pair,
     seed = seed, threshold = threshold,
+    threshold_sims = if (identical(detector, "builtin")) threshold_sims else NULL,
+    n_threshold_sims = if (identical(detector, "builtin") && threshold_sims == "natural") n_threshold_sims else NULL,
     alpha = if (output == "conformal") alpha else NULL)
 
   structure(
@@ -917,6 +952,37 @@ compose <- function(query, reference, phenotypes, hc_singlets,
   }
   gene_detect_features(cnt[, hc_idx, drop = FALSE], hc_labels, types, sim,
                        cnt, match(seq_len(ncol(cnt)), hc_idx), seed + 5L)
+}
+
+# Detection features of natural-mix simulated doublets for the threshold
+# (threshold_sims = "natural"): n pairs of distinct high-confidence singlets drawn
+# uniformly (seed + 6), scored, featurised and cross-fitted exactly as the
+# training doublets, but never used to train the detector. A same-type pair
+# whose two cells sit in different gene folds is scored with a profile that
+# contains one of them (the mixed-fold rule of gene_detect_features()).
+.natural_threshold_features <- function(cnt, hc_idx, hc_labels, types, lvl, parts,
+                                        suffix, type_median, gene_features, n, seed) {
+  n_sing <- length(hc_idx)
+  ij <- .with_seed(seed + 6L, {
+    a <- sample.int(n_sing, n, replace = TRUE)
+    b <- vapply(a, function(i) { j <- sample.int(n_sing - 1L, 1L); j + (j >= i) }, 0L)
+    list(a = a, b = b)
+  })
+  X <- cnt[, hc_idx[ij$a], drop = FALSE] + cnt[, hc_idx[ij$b], drop = FALSE]
+  S <- lapply(seq_along(lvl), function(i)
+    lvl[[i]]$score(X, sprintf("Natural-mix threshold scores for level %d", i)))
+  F <- do.call(cbind, lapply(seq_along(lvl), function(i)
+    compute_features(S[[i]], parts[[i]]$models$sing_models,
+                     parts[[i]]$models$pair_models, suffix(i))))
+  F <- cbind(F, libsize_features(X, top1_type(S[[1L]]), type_median))
+  if (isTRUE(gene_features)) {
+    sim <- list(counts = X, idx_A = ij$a, idx_B = ij$b,
+                pair_label = pair_label(hc_labels[ij$a], hc_labels[ij$b]))
+    q <- cnt[, hc_idx[1:2], drop = FALSE]
+    F <- cbind(F, gene_detect_features(cnt[, hc_idx, drop = FALSE], hc_labels, types,
+                                       sim, q, 1:2, seed + 5L)$dbl)
+  }
+  F
 }
 
 .gene_names <- function(cnt, genes) {
