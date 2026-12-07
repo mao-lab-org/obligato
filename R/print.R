@@ -10,6 +10,10 @@ print.obligato_composition <- function(x, ...) {
       if (isTRUE(x$info$same_type)) " + same-type" else "",
       if (identical(x$info$pair_prior, "frequency")) ", frequency prior" else "",
       ")\n", sep = "")
+  if (isTRUE(x$info$n_no_call > 0L)) {
+    cat("               no call for ", x$info$n_no_call,
+        " droplet(s): no fitted model for their candidate pairs\n", sep = "")
+  }
   if (!is.null(x$info$scoring)) {
     tau <- x$info$gene_tau$tau
     cat("  scoring:     ", x$info$scoring, "; ranking: ", x$info$ranking,

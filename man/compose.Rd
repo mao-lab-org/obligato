@@ -152,7 +152,10 @@ counts only. Used only with \code{scoring = "fixed"}.}
 \value{
 An \code{obligato_composition} object containing composition calls,
 detection scores and flags, the per-droplet detection features, fitted
-composition models, parameters, and provenance.
+composition models, parameters, and provenance. \code{info$n_no_call} counts the
+droplets without a composition call; under \code{ranking = "score"} this happens
+when none of a droplet's candidate pairs has a fitted model, and \code{compose()}
+warns. The default \code{ranking = "gene"} calls a pair for every droplet.
 }
 \description{
 Scores a count matrix against one or more labelled references, learns

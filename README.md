@@ -11,7 +11,7 @@ The name is the anglicised variant of the musical *obbligato*: a part that canno
 be omitted. Detection says that a droplet is likely to be a doublet; composition
 provides the information needed to decide what to do with it.
 
-> Early development (`0.0.0.9004`). The API may change before the first tagged release.
+> Early development (`0.0.0.9005`). The API may change before the first tagged release.
 
 ## Installation
 

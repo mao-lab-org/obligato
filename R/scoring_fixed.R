@@ -15,6 +15,14 @@
 
 # Factory: fits the PhiSpace atlas once per reference and returns a function of
 # (counts, size_constant) giving raw (un-normalised) scores, cells x types.
+#
+# Uses only exported PhiSpace functions (codeY, mvr). The fit is the PLS
+# regression PhiSpace's SuperPC() runs; the projection is the "byRef" branch of
+# PhiSpace's phenotype(), written out here because PhiSpace exports no
+# reference-centred projection (predict() centres on the query's own gene
+# means, which would make a droplet's score depend on the other droplets).
+# Same operations in the same order as PhiSpace 1.1.0.9000, so the scores are
+# identical to the earlier PhiSpace:::SuperPC / PhiSpace:::phenotype calls.
 phispace_raw_scorer <- function(reference, phenotypes, genes) {
   feat <- intersect(rownames(reference), genes)
   if (length(feat) < 2L) {
@@ -22,21 +30,62 @@ phispace_raw_scorer <- function(reference, phenotypes, genes) {
          "use the same gene identifiers.", call. = FALSE)
   }
   YY <- PhiSpace::codeY(reference, phenotypes)
-  r <- reference[feat, ]
-  atlas <- PhiSpace:::SuperPC(reference = r, YY = YY, ncomp = ncol(YY),
-                              selectedFeat = rownames(r), assayName = "logcounts",
-                              regMethod = "PLS", center = TRUE, scale = FALSE,
-                              DRinfo = FALSE)
+  X <- Matrix::t(SingleCellExperiment::logcounts(reference)[feat, , drop = FALSE])
+  fit <- PhiSpace::mvr(X, YY, ncomp = ncol(YY), method = "PLS", center = TRUE,
+                       scale = FALSE, DRinfo = FALSE, keepComps = ncol(YY))
+  rm(X)
+  proj <- .ref_projection(fit, ncol(YY), feat)
   # Scored in column chunks: each droplet's score depends only on its own counts,
-  # so chunking changes no value and bounds the dense copy PhiSpace makes.
+  # so chunking changes no value and bounds the dense copy of the scores.
   function(counts, size_constant) {
     out <- lapply(.chunks(ncol(counts), .SCORE_CHUNK), function(i) {
       L <- .lib_logcounts(counts[, i, drop = FALSE], size_constant, feat)
-      as.matrix(PhiSpace:::phenotype(Matrix::t(L), atlas, "logcounts",
-                                     scaleMethod = "byRef"))
+      .project_ref(Matrix::t(L), proj)
     })
     do.call(rbind, out)
   }
+}
+
+# Coefficients and offset of the reference-centred projection, from the value of
+# PhiSpace::mvr(). Fails with a clear message if that value changes shape.
+.ref_projection <- function(fit, ncomp, feat) {
+  B <- fit$coefficients
+  if (is.null(B)) {
+    stop("PhiSpace::mvr() returned no `coefficients`; this Obligato version needs ",
+         "a PhiSpace version whose mvr() returns them.", call. = FALSE)
+  }
+  if (length(dim(B)) == 3L) {
+    k <- match(paste(ncomp, "comps"), dimnames(B)[[3L]])
+    if (is.na(k)) {
+      if (!is.null(dimnames(B)[[3L]]) || dim(B)[3L] < ncomp) {
+        stop("PhiSpace::mvr() did not store the coefficients for ", ncomp,
+             " components.", call. = FALSE)
+      }
+      k <- ncomp
+    }
+    B <- matrix(B[, , k], dim(B)[1L], dim(B)[2L], dimnames = dimnames(B)[1:2])
+  } else {
+    B <- as.matrix(B)
+  }
+  if (nrow(B) != length(feat) || (!is.null(rownames(B)) && !identical(rownames(B), feat))) {
+    stop("PhiSpace::mvr() returned coefficients for different genes than it was ",
+         "given.", call. = FALSE)
+  }
+  Xmeans <- if (is.null(fit$Xmeans)) rep(0, nrow(B)) else fit$Xmeans
+  offset <- as.numeric(crossprod(Xmeans, B))
+  if (!is.null(fit$Ymeans)) offset <- offset - fit$Ymeans
+  list(B = B, offset = offset)
+}
+
+# Raw scores of droplets (cells x genes, genes in the projection's order).
+.project_ref <- function(X, proj) {
+  if (inherits(X, "sparseMatrix")) {
+    X <- methods::as(methods::as(methods::as(X, "dMatrix"), "generalMatrix"),
+                     "CsparseMatrix")
+  } else {
+    X <- as.matrix(X)
+  }
+  sweep(as.matrix(X %*% proj$B), 2L, proj$offset)
 }
 
 .SCORE_CHUNK <- 20000L

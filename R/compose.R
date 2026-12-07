@@ -249,7 +249,10 @@ compose_pairs <- function(S, pair_models, flagged = NULL,
 #'   counts only. Used only with `scoring = "fixed"`.
 #' @return An `obligato_composition` object containing composition calls,
 #'   detection scores and flags, the per-droplet detection features, fitted
-#'   composition models, parameters, and provenance.
+#'   composition models, parameters, and provenance. `info$n_no_call` counts the
+#'   droplets without a composition call; under `ranking = "score"` this happens
+#'   when none of a droplet's candidate pairs has a fitted model, and `compose()`
+#'   warns. The default `ranking = "gene"` calls a pair for every droplet.
 #'
 #' @section Scoring:
 #'
@@ -912,6 +915,27 @@ compose <- function(query, reference, phenotypes, hc_singlets,
     rm(cx)
   }
 
+  # Droplets left without a composition call. Under ranking = "score" a droplet
+  # gets no call when none of its candidate pairs (built from its top-scoring
+  # types) has a fitted model, which happens when those types have no
+  # high-confidence singlets. The gene ranking searches every fitted pair, so it
+  # always calls one; an empty conformal set is a result, not an omission.
+  n_no_call <- ncol(cnt) - length(unique(comp$cell[!is.na(comp$c1)]))
+  if (n_no_call > 0L && output != "conformal") {
+    no_sing <- setdiff(colnames(S_all), types)
+    warning(sprintf(paste0(
+      "%d of %d droplets (%.2f%%) have no composition call: none of their candidate ",
+      "pairs has a fitted model%s. Their calls are NA (output = \"top1\") or absent ",
+      "(output = \"topk\"); `info$n_no_call` records the count. ranking = \"gene\" ",
+      "calls a pair for every droplet."),
+      n_no_call, ncol(cnt), 100 * n_no_call / ncol(cnt),
+      if (length(no_sing)) paste0(", because their top-scoring types have no ",
+        "high-confidence singlets (types without singlets: ",
+        paste(utils::head(no_sing, 5L), collapse = ", "),
+        if (length(no_sing) > 5L) sprintf(", and %d more", length(no_sing) - 5L) else "",
+        ")") else ""), call. = FALSE)
+  }
+
   # One row per query droplet, in query column order. `flag` and
   # `detection_score` are unnamed vectors, so naming these rows is what makes a
   # join to the composition table unambiguous rather than positional.
@@ -927,7 +951,7 @@ compose <- function(query, reference, phenotypes, hc_singlets,
   detector_name <- if (is.character(detector)) detector else "byo"
   info <- list(
     eb = eb_info,
-    n_cells = ncol(cnt), n_hc_singlets = n_sing, types = types,
+    n_cells = ncol(cnt), n_hc_singlets = n_sing, types = types, n_no_call = n_no_call,
     phenotypes = phenotypes, detector = detector_name,
     detection_feature_source = if (identical(detector, "builtin"))
       paste0("PhiSpace scores plus library size",
