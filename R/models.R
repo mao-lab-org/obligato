@@ -55,11 +55,35 @@ fit_doublet_models <- function(S_train_sing, hc_types, S_train_dbl, dbl_pl,
 
   Y_td <- to_logit(S_train_dbl)
   pair_models <- list()
+  degenerate <- character()
   for (pl in unique(dbl_pl)) {
     idx <- which(dbl_pl == pl)
     if (length(idx) >= min_pair) {
-      pair_models[[pl]] <- fit_ln_shrink(Y_td[idx, , drop = FALSE])
+      # A pair whose donor pools hold too few cells (a type with exactly two
+      # high-confidence singlets for a same-type pair; two types with one each)
+      # gives identical simulated doublets and a singular covariance. Skip it.
+      # corpcor's warnings are passed on only when the fit succeeds.
+      w <- list()
+      m <- tryCatch(withCallingHandlers(fit_ln_shrink(Y_td[idx, , drop = FALSE]),
+                                        warning = function(cnd) {
+                                          w[[length(w) + 1L]] <<- cnd
+                                          invokeRestart("muffleWarning")
+                                        }),
+                    error = function(e) NULL)
+      if (is.null(m)) {
+        degenerate <- c(degenerate, pl)
+      } else {
+        for (cnd in w) warning(cnd)
+        pair_models[[pl]] <- m
+      }
     }
+  }
+  if (length(degenerate)) {
+    warning(sprintf(paste0(
+      "Skipped %d doublet model(s) whose simulated doublets do not vary, because ",
+      "their types have too few high-confidence singlets: %s. These pairs cannot be ",
+      "called."), length(degenerate), paste(degenerate, collapse = ", ")),
+      call. = FALSE)
   }
 
   list(sing_models = sing_models,

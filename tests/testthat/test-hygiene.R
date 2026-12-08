@@ -98,3 +98,16 @@ test_that("droplets without a composition call are counted and warned about", {
   expect_identical(rk$info$n_no_call, 60L)
   expect_false(any(seq(1L, n, by = 2L) %in% rk$composition$cell))
 })
+
+test_that("a pair model whose simulated doublets do not vary is skipped with a warning", {
+  set.seed(15)
+  S_sing <- matrix(runif(40 * 3, -0.9, 0.9), 40, 3, dimnames = list(NULL, c("A", "B", "C")))
+  hc_types <- rep(c("A", "B"), each = 20)
+  S_dbl <- matrix(runif(60 * 3, -0.9, 0.9), 60, 3, dimnames = list(NULL, c("A", "B", "C")))
+  S_dbl[31:60, ] <- matrix(c(0.2, -0.1, 0.4), 30, 3, byrow = TRUE)   # identical rows
+  pl <- rep(c("A + B", "C + C"), each = 30)
+  expect_warning(m <- Obligato:::fit_doublet_models(S_sing, hc_types, S_dbl, pl),
+                 "Skipped 1 doublet model.*C \\+ C")
+  expect_identical(names(m$pair_models), "A + B")
+  expect_identical(sort(names(m$sing_models)), c("A", "B"))
+})
