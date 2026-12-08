@@ -348,3 +348,18 @@ shrink. \code{eb = FALSE} restores the previous Ledoit-Wolf-only behaviour exact
 The chosen weight and the cross-validation curve are recorded in \code{info$eb}.
 }
 
+\examples{
+# 2,000 cells of the 10x Genomics 10k PBMC dataset and an eight-type reference
+query <- readRDS(system.file("extdata", "pbmc_query.rds", package = "Obligato"))
+reference <- readRDS(system.file("extdata", "pbmc_reference.rds", package = "Obligato"))
+hc <- query$scDblFinder.class == "singlet"
+\donttest{
+# about one minute
+res <- compose(SingleCellExperiment::counts(query), reference,
+               phenotypes = "celltype.l1", hc_singlets = hc)
+res
+flagged <- res$composition[res$flag[res$composition$cell], ]
+head(sort(table(paste(flagged$c1, "+", flagged$c2)), decreasing = TRUE))
+}
+
+}

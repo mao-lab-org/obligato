@@ -1,0 +1,33 @@
+url: https://mao-lab-org.github.io/obligato/
+template:
+  bootstrap: 5
+
+navbar:
+  structure:
+    left: [intro, articles, reference, news]
+    right: [search, github]
+
+articles:
+- title: Tutorials
+  navbar: ~
+  contents:
+  - Obligato
+  - articles/pbmc10k
+
+reference:
+- title: Doublet detection and composition
+  contents:
+  - compose
+  - compose_reffree
+  - hc_singlet_cutoff
+  - print.obligato_composition
+  - print.obligato_reffree
+- title: Evaluation against ground truth
+  contents:
+  - composition_accuracy
+  - compute_auprc
+  - majority_decode
+  - max_achievable_accuracy
+- title: Package
+  contents:
+  - Obligato-package

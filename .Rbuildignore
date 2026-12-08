@@ -3,3 +3,9 @@
 ^\.git$
 ^\.gitignore$
 ^LICENSE\.md$
+^data-raw$
+^_pkgdown\.yml$
+^docs$
+^pkgdown$
+^\.github$
+^vignettes/articles$

@@ -1,0 +1,268 @@
+---
+title: "Getting started with Obligato"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started with Obligato}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+```
+
+Obligato does two things for every droplet in a single-cell RNA-seq experiment:
+
+1. **Detection.** It gives a doublet score and a doublet call (`flag`).
+2. **Composition.** It names the two cell types that most likely make up the
+   droplet, for example `CD14 Mono + CD4 T`.
+
+A flag says only that a droplet looks abnormal. The composition tells you what
+the droplet probably contains, so you can decide whether to remove it, keep it or
+look at it more closely. Obligato does not make that decision.
+
+This vignette runs the whole workflow on a small example dataset, which takes
+about a minute. The [complete PBMC case study](https://mao-lab-org.github.io/obligato/articles/pbmc10k.html)
+starts from the raw 10x Genomics files and covers clustering, choosing the
+trusted singlets and interpreting the results.
+
+## The example data
+
+The package includes two small objects:
+
+- `pbmc_query.rds`: raw counts of 2,000 cells sampled from the 10x Genomics
+  "10k PBMCs from a Healthy Donor" dataset (v3 chemistry). The cell metadata
+  holds the scDblFinder call and score, computed on all 10,637 cells that passed
+  quality control.
+- `pbmc_reference.rds`: log-normalised expression of 150 cells for each of the
+  eight level-1 types of the Azimuth human PBMC reference (Hao et al., 2021).
+
+Both datasets are CC BY 4.0. The script that made them is `data-raw/make_example_data.R`
+in the package source.
+
+```{r load, message = FALSE}
+library(Obligato)
+library(SingleCellExperiment)
+
+query <- readRDS(system.file("extdata", "pbmc_query.rds", package = "Obligato"))
+reference <- readRDS(system.file("extdata", "pbmc_reference.rds", package = "Obligato"))
+
+query
+table(reference$celltype.l1)
+```
+
+## The four inputs
+
+`compose()` needs four inputs:
+
+1. `query`: a genes-by-cells matrix of **raw counts**. Obligato normalises the
+   counts itself, because library size is one of its detection features.
+2. `reference`: a `SingleCellExperiment` with a `logcounts` assay and one column
+   of cell-type labels. Gene names must use the same identifiers as the query.
+3. `phenotypes`: the name of the label column in `reference`.
+4. `hc_singlets`: one `TRUE`/`FALSE` value per query cell. `TRUE` marks
+   high-confidence singlets: cells you trust to be single cells.
+
+### Choosing the high-confidence singlets
+
+Obligato learns everything from the high-confidence singlets. It sums pairs of
+them to simulate doublets, fits a model for each cell type and each pair of cell
+types, and trains its detector on singlets against simulated doublets. Two rules
+follow:
+
+- **Clean matters more than complete.** A real doublet among the trusted singlets
+  turns its simulated doublets into triplets and blurs the pair models. Leaving
+  out some true singlets costs little.
+- **A type with no trusted singlets cannot be called.** Obligato reports only
+  the types that occur among the high-confidence singlets.
+
+In practice, run another doublet detector first and take the cells it calls
+singlets. Here we use scDblFinder's calls, which were made on the full dataset:
+
+```{r hc}
+hc <- query$scDblFinder.class == "singlet"
+table(hc)
+```
+
+The [complete case study](https://mao-lab-org.github.io/obligato/articles/pbmc10k.html)
+shows the scDblFinder step itself.
+
+## Run Obligato
+
+```{r compose}
+res <- compose(
+  counts(query),
+  reference,
+  phenotypes = "celltype.l1",
+  hc_singlets = hc
+)
+res
+```
+
+`?compose` documents every option.
+
+## Read the output
+
+### Detection
+
+`res$detection_score` holds one score per droplet; `res$flag` holds the calls.
+
+```{r detection}
+summary(res$detection_score)
+mean(res$flag)
+```
+
+A droplet is flagged when its score exceeds a threshold that Obligato sets from
+the data. Obligato simulates doublets from random pairs of high-confidence
+singlets, so pairs of the same type and of related types occur in their natural
+proportions. The threshold is the value at which the share of these simulated
+doublets that would be missed equals the share of query droplets that would be
+flagged.
+
+The print-out also gives the flag rate at a second threshold, calibrated only on
+the easier doublets of two different types. That threshold flags fewer droplets
+and misses more doublets. Both thresholds are stored in `res$info`:
+
+```{r thresholds}
+res$info$threshold            # used for res$flag
+res$info$threshold_training   # the stricter alternative
+res$info$flag_rate_training
+```
+
+To set your own threshold, compare `res$detection_score` with any value.
+
+### Composition
+
+`res$composition` has one row per droplet: `cell` is the column index in the
+query, and `c1` and `c2` are the two cell types.
+
+```{r composition}
+head(res$composition)
+```
+
+**Every droplet receives a composition, including droplets that are not flagged.**
+For a singlet the composition is the best two-type explanation of a cell that is
+not a doublet, so read compositions only for droplets you consider doublets:
+
+```{r flagged}
+flagged <- res$composition[res$flag[res$composition$cell], ]
+pair <- ifelse(flagged$c1 == flagged$c2,
+               paste(flagged$c1, "(same type)"),
+               paste(flagged$c1, "+", flagged$c2))
+head(sort(table(pair), decreasing = TRUE), 10)
+```
+
+A same-type call (`c1 == c2`) means that only one type is evident in the
+droplet. Whether the droplet holds one cell or two cells of that type is the
+detector's question, answered by the flag. Composition cannot distinguish the
+two.
+
+### Compare with another detector
+
+Obligato and scDblFinder need not agree. Neither call is ground truth, but the
+cross-table shows where to look:
+
+```{r agreement}
+table(Obligato = res$flag, scDblFinder = query$scDblFinder.class)
+```
+
+All of scDblFinder's doublets were excluded from the high-confidence singlets,
+so this table is not an independent test of either detector.
+
+## Use your own detector
+
+Obligato's composition works downstream of any detector. Give logical calls
+directly:
+
+```{r byo-logical}
+res_sdf <- compose(
+  counts(query), reference, "celltype.l1", hc,
+  detector = query$scDblFinder.class == "doublet"
+)
+mean(res_sdf$flag)
+```
+
+`res_sdf$composition` now names the cell types of scDblFinder's doublets. A numeric
+score needs a threshold:
+
+```{r byo-numeric, eval = FALSE}
+compose(counts(query), reference, "celltype.l1", hc,
+        detector = query$scDblFinder.score, detector_threshold = 0.5)
+```
+
+`detector = "none"` computes compositions without any doublet calls.
+
+## Several candidate pairs per droplet
+
+The top pair is not always right, particularly between related types such as
+CD4 and CD8 T cells. `output = "topk"` returns the `k` most likely pairs per
+droplet, ranked:
+
+```{r topk}
+res_k <- compose(counts(query), reference, "celltype.l1", hc,
+                 output = "topk", k = 3)
+head(res_k$composition, 6)
+```
+
+## Several annotation levels
+
+A finer annotation can sharpen detection, but a type split into many
+neighbouring subtypes can also create false pairs. Obligato accepts several
+levels: the first level gives the composition, and the other levels add
+detection features.
+
+```{r multilevel}
+res_2 <- compose(
+  counts(query),
+  reference = list(reference, reference),
+  phenotypes = c("celltype.l1", "celltype.l2"),
+  hc_singlets = hc
+)
+res_2
+```
+
+The example reference was sampled evenly by level-1 type, so some level-2 types
+are represented by only a few cells. Use a reference sampled at the finer level
+for real analyses.
+
+## Options you may want to change
+
+| Argument | Default | Effect |
+|---|---|---|
+| `same_type` | `TRUE` | Allow same-type compositions such as `Mono + Mono`. |
+| `pair_prior` | `"frequency"` | Weight pairs by the type frequencies among the high-confidence singlets. `"none"` weights all pairs equally. |
+| `threshold_sims` | `"natural"` | Threshold calibration, described above. `"training"` uses the stricter threshold. |
+| `n_per_pair` | `200` | Simulated doublets per pair of types. |
+| `seed` | `1` | Random seed. The same inputs, seed and package versions give the same result. |
+| `output` | `"top1"` | `"topk"` for ranked candidates, `"conformal"` for prediction sets. |
+
+The conformal sets are calibrated on simulated doublets. Their stated coverage
+holds only if the real doublets resemble the simulated ones; check the coverage
+when ground truth is available.
+
+## Without a reference
+
+`compose_reffree()` clusters the query itself and reports compositions as pairs
+of clusters. It is useful when no suitable labelled reference exists. It does not
+yet use the library-size and gene-level features of the reference-based mode,
+and has been tested less.
+
+```{r reffree, eval = FALSE}
+res_rf <- compose_reffree(counts(query), target_rate = 0.10)
+```
+
+## Things to check in your own data
+
+- **Reference coverage.** A query type absent from the reference cannot be named.
+  Its cells will be described with the nearest reference types.
+- **Reference granularity.** Many closely related reference types can make single
+  cells look like mixtures of neighbouring types. If many flagged droplets pair
+  neighbouring subtypes, try a coarser level.
+- **The trusted singlets.** Check that every type you expect occurs among them:
+  `res$info$types` lists the types Obligato could call.
+
+## Session information
+
+```{r session}
+sessionInfo()
+```

@@ -1,0 +1,338 @@
+---
+title: "Complete case study: 10k PBMCs"
+---
+
+<!-- Pre-computed article. Edit this .Rmd.orig file, not pbmc10k.Rmd, then run
+     vignettes/articles/precompute.R. The run downloads 2.3 GB, takes about 10
+     minutes and needs about 30 GB of memory. -->
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.path = "pbmc10k-",
+                      fig.width = 7, fig.height = 5, dpi = 96)
+```
+
+This article runs Obligato on a standard single-cell RNA-seq dataset from raw
+files to an interpretation of the doublets. The data are the 10x Genomics
+"10k PBMCs from a Healthy Donor" dataset (v3 chemistry), and the reference is the
+Azimuth human PBMC reference (Hao et al., 2021, *Cell* 184:3573). Both are
+CC BY 4.0.
+
+The steps are:
+
+1. Download the data.
+2. Run a standard Seurat workflow: quality control, clustering, UMAP.
+3. Choose the high-confidence singlets with scDblFinder.
+4. Build the reference.
+5. Run Obligato.
+6. Read the detection results.
+7. Read the compositions, overall and by cluster.
+8. Add compositions to another detector's calls.
+
+The whole run takes about 10 minutes after the downloads and needs about 30 GB of
+memory. For a one-minute introduction, see
+[Getting started](../articles/Obligato.html).
+
+```{r packages, message = FALSE}
+library(Obligato)
+library(Seurat)
+library(SingleCellExperiment)
+library(scDblFinder)
+library(Matrix)
+library(hdf5r)
+library(ggplot2)
+```
+
+## 1. Download the data
+
+```{r download}
+data_dir <- Sys.getenv("OBLIGATO_DATA", "obligato_pbmc10k")
+dir.create(data_dir, showWarnings = FALSE)
+query_h5 <- file.path(data_dir, "pbmc_10k_v3_filtered_feature_bc_matrix.h5")
+ref_h5 <- file.path(data_dir, "pbmc_multimodal.h5seurat")
+options(timeout = 3600)
+if (!file.exists(query_h5)) {
+  download.file(paste0("https://cf.10xgenomics.com/samples/cell-exp/3.0.0/pbmc_10k_v3/",
+                       "pbmc_10k_v3_filtered_feature_bc_matrix.h5"), query_h5, mode = "wb")
+}
+if (!file.exists(ref_h5)) {   # 2.2 GB
+  download.file("https://atlas.fredhutch.org/data/nygc/multimodal/pbmc_multimodal.h5seurat",
+                ref_h5, mode = "wb")
+}
+```
+
+## 2. Standard Seurat workflow
+
+Obligato needs nothing from this step except the raw counts and, for scDblFinder,
+the clusters. The clusters and the UMAP also help to read the results later.
+
+```{r seurat}
+set.seed(1)
+counts <- Read10X_h5(query_h5)
+if (is.list(counts)) counts <- counts[["Gene Expression"]]
+seu <- CreateSeuratObject(counts, min.cells = 3, min.features = 200)
+seu[["percent.mt"]] <- PercentageFeatureSet(seu, pattern = "^MT-")
+seu <- subset(seu, nFeature_RNA > 200 & nFeature_RNA < 5000 & percent.mt < 15)
+seu <- NormalizeData(seu, verbose = FALSE)
+seu <- FindVariableFeatures(seu, nfeatures = 2000, verbose = FALSE)
+seu <- ScaleData(seu, verbose = FALSE)
+seu <- RunPCA(seu, npcs = 30, verbose = FALSE)
+seu <- FindNeighbors(seu, dims = 1:30, verbose = FALSE)
+seu <- FindClusters(seu, resolution = 0.8, verbose = FALSE)
+seu <- RunUMAP(seu, dims = 1:30, verbose = FALSE)
+seu
+```
+
+## 3. Choose the high-confidence singlets
+
+Obligato learns its models from cells you trust to be single cells: the
+high-confidence singlets. It sums pairs of them to simulate doublets, so a real
+doublet among them corrupts the simulation. Any detector can supply them; here
+we take the cells that scDblFinder calls singlets.
+
+```{r scdblfinder}
+set.seed(1)
+sce <- scDblFinder(as.SingleCellExperiment(seu), clusters = seu$seurat_clusters)
+seu$scDblFinder.class <- sce$scDblFinder.class
+seu$scDblFinder.score <- sce$scDblFinder.score
+rm(sce)
+hc <- seu$scDblFinder.class == "singlet"
+table(hc)
+```
+
+## 4. Build the reference
+
+We read the log-normalised (SCT) values of up to 1,000 cells per level-2 type, keep types with at least 50 cells,
+and drop the reference's own `Doublet` class: it is not a cell type, and left in
+it produces calls such as `CD14 Mono + Doublet`.
+
+```{r reference-function}
+read_azimuth_reference <- function(h5, per_type = 1000L, min_cells = 50L, drop = "Doublet") {
+  f <- H5File$new(h5, "r")
+  on.exit(f$close_all())
+  read_factor <- function(name) {
+    d <- f[[paste0("meta.data/", name)]]
+    v <- d$read()
+    if (d$attr_exists("levels")) v <- d$attr_open("levels")$read()[v]
+    as.character(v)
+  }
+  l1 <- read_factor("celltype.l1")
+  l2 <- read_factor("celltype.l2")
+  genes <- f[["assays/SCT/features"]]$read()
+  cells <- f[["cell.names"]]$read()
+  n <- table(l2[!l2 %in% drop])
+  keep <- names(n)[n >= min_cells]
+  sel <- sort(unlist(lapply(keep, function(t) {
+    i <- which(l2 == t)
+    if (length(i) > per_type) sample(i, per_type) else i
+  })))
+  # the SCT data are stored as a compressed sparse column matrix
+  p <- f[["assays/SCT/data/indptr"]]$read()
+  x <- f[["assays/SCT/data/data"]]
+  idx <- f[["assays/SCT/data/indices"]]
+  cols <- lapply(sel, function(j) {
+    if (p[j + 1L] == p[j]) return(list(i = integer(), x = numeric()))
+    r <- (p[j] + 1):p[j + 1L]
+    list(i = idx$read(args = list(r)) + 1L, x = x$read(args = list(r)))
+  })
+  len <- vapply(cols, function(cl) length(cl$i), 1L)
+  m <- sparseMatrix(i = unlist(lapply(cols, `[[`, "i")), p = c(0L, cumsum(len)),
+                    x = unlist(lapply(cols, `[[`, "x")),
+                    dims = c(length(genes), length(sel)), dimnames = list(genes, cells[sel]))
+  SingleCellExperiment(assays = list(logcounts = m),
+                       colData = DataFrame(celltype.l1 = l1[sel], celltype.l2 = l2[sel]))
+}
+```
+
+```{r reference}
+set.seed(42987)
+reference <- read_azimuth_reference(ref_h5)
+reference
+length(unique(reference$celltype.l2))
+```
+
+## 5. Run Obligato
+
+We give two annotation levels. The first level (level 2, `r length(unique(reference$celltype.l2))`
+types) defines the compositions; the second (level 1, 8 types) adds detection
+features.
+
+```{r compose}
+t0 <- Sys.time()
+res <- compose(
+  query = LayerData(seu, assay = "RNA", layer = "counts"),
+  reference = list(reference, reference),
+  phenotypes = c("celltype.l2", "celltype.l1"),
+  hc_singlets = hc
+)
+Sys.time() - t0
+res
+```
+
+The warning concerns one model. The trusted singlets include only
+`r n_hspc <- round(res$info$type_freq[["HSPC"]] * res$info$n_hc_singlets); n_hspc`
+HSPC cells, so every simulated `HSPC + HSPC` doublet is the same pair of cells
+and has no spread to model. Obligato skips that model, so no droplet in this run
+can be called `HSPC + HSPC`. All other pairs are available.
+
+## 6. Detection
+
+```{r detection}
+seu$obligato_flag <- res$flag
+seu$obligato_score <- res$detection_score
+both <- sum(res$flag & seu$scDblFinder.class == "doublet")
+either <- sum(res$flag | seu$scDblFinder.class == "doublet")
+table(Obligato = res$flag, scDblFinder = seu$scDblFinder.class)
+both / either   # Jaccard index of the two sets of calls
+```
+
+Obligato flags `r sprintf("%.1f%%", 100 * mean(res$flag))` of the droplets and
+scDblFinder `r sprintf("%.1f%%", 100 * mean(seu$scDblFinder.class == "doublet"))`.
+The scDblFinder doublets were excluded from Obligato's high-confidence singlets,
+so the agreement between the two is not an independent test of either. With the
+stricter threshold, calibrated only on doublets of two different types, Obligato
+would flag `r sprintf("%.1f%%", 100 * res$info$flag_rate_training)`.
+
+```{r umap-flag, fig.height = 4.5}
+DimPlot(seu, group.by = "obligato_flag", cols = c("grey85", "firebrick"),
+        pt.size = 0.3, order = TRUE) + ggtitle("Obligato doublet calls")
+```
+
+## 7. Composition
+
+### Overall
+
+Every droplet receives a composition, so we read it only for the flagged ones. We
+also classify each call by lineage: a pair is **cross-lineage** when its two
+level-2 types belong to different level-1 types, **within-lineage** when they
+belong to the same level-1 type, and **same-type** when both types are the same.
+
+```{r composition}
+lineage <- setNames(reference$celltype.l1, reference$celltype.l2)
+comp <- res$composition
+comp$flag <- res$flag[comp$cell]
+comp$cluster <- seu$seurat_clusters[comp$cell]
+comp$pair <- ifelse(comp$c1 == comp$c2, paste(comp$c1, "(same type)"),
+                    paste(comp$c1, "+", comp$c2))
+comp$kind <- ifelse(comp$c1 == comp$c2, "same-type",
+                    ifelse(lineage[comp$c1] == lineage[comp$c2],
+                           "within-lineage", "cross-lineage"))
+flagged <- comp[comp$flag, ]
+round(100 * prop.table(table(flagged$kind)), 1)
+head(sort(table(flagged$pair), decreasing = TRUE), 15)
+```
+
+### By cluster
+
+A cluster with a much higher flag rate than the dataset as a whole may consist
+largely of doublets. Its compositions show which cell types they contain.
+
+```{r clusters}
+overall <- mean(res$flag)
+by_cluster <- do.call(rbind, lapply(split(comp, comp$cluster), function(d) {
+  f <- d[d$flag, ]
+  top <- if (nrow(f)) names(sort(table(f$pair), decreasing = TRUE))[1] else NA
+  data.frame(cluster = d$cluster[1], cells = nrow(d), flagged = nrow(f),
+             flag_rate = round(100 * mean(d$flag), 1),
+             ratio_to_overall = round(mean(d$flag) / overall, 2),
+             top_pair = top,
+             top_pair_share = if (nrow(f)) round(100 * max(table(f$pair)) / nrow(f), 1) else NA)
+}))
+by_cluster <- by_cluster[order(-by_cluster$ratio_to_overall), ]
+rownames(by_cluster) <- NULL
+by_cluster
+```
+
+```{r cluster-bar, fig.height = 4}
+ggplot(by_cluster, aes(reorder(cluster, -flag_rate), flag_rate)) +
+  geom_col(fill = "grey40") +
+  geom_hline(yintercept = 100 * overall, linetype = 2, colour = "firebrick") +
+  labs(x = "Seurat cluster", y = "Flagged droplets (%)",
+       title = "Flag rate per cluster; dashed line = whole dataset") +
+  theme_classic()
+```
+
+```{r umap-clusters, fig.height = 4.5}
+DimPlot(seu, label = TRUE, pt.size = 0.3) + NoLegend() + ggtitle("Seurat clusters")
+```
+
+### The most-flagged clusters
+
+Here we look at the clusters flagged at three or more times the overall rate. A
+level-2 pair such as `B naive + CD14 Mono` is specific, but a cluster of doublets
+spreads over many level-2 pairs with the same two lineages. So we also summarise
+each call at level 1.
+
+```{r top-clusters}
+top_clusters <- as.character(by_cluster$cluster[by_cluster$ratio_to_overall >= 3])
+f <- flagged[flagged$cluster %in% top_clusters, ]
+l1a <- lineage[f$c1]
+l1b <- lineage[f$c2]
+f$l1_pair <- ifelse(l1a <= l1b, paste(l1a, "+", l1b), paste(l1b, "+", l1a))
+for (cl in top_clusters) {
+  x <- f$l1_pair[f$cluster == cl]
+  cat(sprintf("cluster %s (%d flagged):\n", cl, length(x)))
+  print(round(100 * head(sort(prop.table(table(x)), decreasing = TRUE), 3), 1))
+}
+```
+
+<!-- The text below describes this run's clusters by number; check it after re-knitting. -->
+
+Four clusters stand out. Obligato flags 99–100% of their droplets, and in each
+one pair of lineages dominates the calls:
+
+- Cluster 16 (93 droplets): B cells with T cells; 87% of the calls pair a B-cell
+  type with a T-cell type.
+- Cluster 18 (58 droplets): B cells with monocytes; 100% of the calls.
+- Cluster 11 (204 droplets): monocytes with T or NK cells; 86% of the calls.
+- Cluster 21 (20 droplets): monocytes with platelets; 90% of the calls pair a
+  monocyte with a type from Azimuth's "other" group, and 75% are
+  `CD14 Mono + Platelet`.
+
+Clusters 16, 18 and 11 have the pattern expected of heterotypic doublets: each
+holds droplets of one consistent pair of common types. Cluster 21 needs more
+thought. Monocytes and platelets bind each other in blood, so these droplets may
+hold monocyte–platelet complexes rather than two cells captured together by
+chance. Obligato cannot tell the two apart. It identifies the cells involved;
+what to do with them is the investigator's decision.
+
+Cluster 20 (23 droplets, 87% flagged) is different. Its calls spread over many
+pairs of rare types, such as `Eryth + HSPC`. These types are poorly represented
+among the trusted singlets (HSPC by two cells), so their models are weak, and
+the flags may reflect a poor fit rather than doublets. Check the marker genes of
+a cluster like this before deciding anything.
+
+Below these five clusters, flag rates are at most 2.4 times the overall rate, and
+the most common call is often same-type. A same-type call means that only one
+type is evident, so the composition adds little there.
+
+```{r save-tables, include = FALSE}
+saveRDS(list(comp = comp, by_cluster = by_cluster, f = f, meta = seu[[]]),
+        file.path(data_dir, "pbmc10k_article_tables.rds"))
+```
+
+## 8. Compositions for another detector's calls
+
+The composition step works with any detector. Here Obligato names the cell
+types of the droplets that scDblFinder calls doublets.
+
+```{r byo}
+res_sdf <- compose(
+  query = LayerData(seu, assay = "RNA", layer = "counts"),
+  reference = list(reference, reference),
+  phenotypes = c("celltype.l2", "celltype.l1"),
+  hc_singlets = hc,
+  detector = seu$scDblFinder.class == "doublet"
+)
+```
+
+```{r byo-table}
+c2 <- res_sdf$composition[res_sdf$flag[res_sdf$composition$cell], ]
+pair2 <- ifelse(c2$c1 == c2$c2, paste(c2$c1, "(same type)"), paste(c2$c1, "+", c2$c2))
+head(sort(table(pair2), decreasing = TRUE), 10)
+```
+
+## Session information
+
+```{r session}
+sessionInfo()
+```

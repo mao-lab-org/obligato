@@ -15,6 +15,7 @@ when a labelled reference is unavailable.
 Useful links:
 \itemize{
   \item \url{https://github.com/mao-lab-org/obligato}
+  \item \url{https://mao-lab-org.github.io/obligato/}
   \item Report bugs at \url{https://github.com/mao-lab-org/obligato/issues}
 }
 
